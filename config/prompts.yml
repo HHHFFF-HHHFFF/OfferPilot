@@ -1,0 +1,6 @@
+rag_summarize_prompt_path: prompts/rag_summarize.txt
+planner_prompt_path: prompts/planner_prompt.txt
+executor_prompt_path: prompts/executor_prompt.txt
+critic_prompt_path: prompts/critic_prompt.txt
+refiner_prompt_path: prompts/refiner_prompt.txt
+verifier_prompt_path: prompts/verifier_prompt.txt

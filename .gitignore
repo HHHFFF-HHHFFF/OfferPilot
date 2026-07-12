@@ -1,0 +1,27 @@
+# Python 缓存与虚拟环境
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+node_modules/
+web/dist/
+*.tsbuildinfo
+.pytest-tmp*/
+.pytest_cache/
+
+# 密钥文件
+.env
+
+# 本地应用运行状态
+chroma_db/
+logs/
+data/*.db
+data/uploads/
+data/knowledge_base/uploads/
+data/workspace/resume_*_v*.md
+
+# IDE 配置与日志
+.idea/
+.vscode/
+*.log
+evals/reports/

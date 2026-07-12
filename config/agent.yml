@@ -1,0 +1,9 @@
+database_path: data/offerpilot.db
+checkpoint_db_path: data/checkpoints.db
+workspace_root: data/workspace
+seed_users_path: data/seed_users.json
+mcp_config_path: config/mcp_servers.yml
+max_retries: 2
+recursion_limit: 20
+tool_timeout_seconds: 15
+tool_compaction_chars: 2400
