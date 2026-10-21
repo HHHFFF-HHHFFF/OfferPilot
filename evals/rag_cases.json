@@ -1,0 +1,44 @@
+[
+  {
+    "id_prefix": "langgraph-stategraph",
+    "category": "orchestration",
+    "split": "dev",
+    "expected_sources": ["langgraph_architecture_notes.md"],
+    "queries": [
+      "LangGraph 和 LangChain 的本质区别是什么？",
+      "为什么生产级 Agent 编排要手写 StateGraph 而不是依赖 create_agent 黑盒？",
+      "LangGraph 中如何通过 Send API 实现多路工具并发 Fan-out？",
+      "如何组合 retry_count 和 recursion_limit 防止多 Agent 死循环？",
+      "LangGraph Checkpointer 如何配合 interrupt() 实现人工审批与断点恢复？",
+      "Subgraph 子图隔离在复杂多智能体系统中解决什么问题？"
+    ]
+  },
+  {
+    "id_prefix": "mcp-progressive-skills",
+    "category": "protocol",
+    "split": "dev",
+    "expected_sources": ["mcp_and_skills_notes.md"],
+    "queries": [
+      "MCP 协议如何解决工具接入的 M×N 适配复杂度问题？",
+      "MCP 的 stdio 和 Streamable HTTP 两种传输协议分别适合什么场景？",
+      "生产级 MCP Host 需要做好哪些命名空间与安全治理？",
+      "什么是双向 MCP 架构，自研 MCP Server 如何实现跨 IDE 复用？",
+      "Progressive Disclosure Skills 的 L1、L2、L3 三层渐进式加载分别是如何工作的？",
+      "为什么渐进式披露技能可以缓解 Context Rot 并节省 Input Token？"
+    ]
+  },
+  {
+    "id_prefix": "hybrid-rag-eval",
+    "category": "rag_eval",
+    "split": "test",
+    "expected_sources": ["rag_engineering_interview_qa.md"],
+    "queries": [
+      "为什么生产环境推荐 Chroma 向量 + SQLite FTS5 BM25 混合召回配合 RRF 和 Rerank？",
+      "Chunk 级 SHA-256 去重与稳定向量 ID 相比文件级去重有什么优势？",
+      "外部工具返回超长网页内容时如何做 Tool Output Compaction 防止撑爆上下文？",
+      "外部抓取内容为什么要加 untrusted_tool_output 标签隔离？",
+      "如何设计非确定性 Agent 系统的 Trajectory 离线评测指标？",
+      "检索层评测常见的 Recall@K、MRR 和 nDCG 各自衡量什么？"
+    ]
+  }
+]
