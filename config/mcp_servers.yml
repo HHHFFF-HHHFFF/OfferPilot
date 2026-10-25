@@ -7,7 +7,7 @@ servers:
     enabled: true
     transport: stdio
     namespace: career
-    description: "自研 Career-Context MCP Server：暴露混合 RAG 检索、分层薄弱点记忆与投递看板"
+    description: "个人求职数据服务：检索本地知识库、召回薄弱点记忆与查询投递记录"
     command: "${PYTHON}"
     args: ["-m", "mcp_hub.career_server"]
     env: {}
@@ -17,7 +17,7 @@ servers:
     enabled: true
     transport: stdio
     namespace: fs
-    description: "受限工作区文件系统 MCP Server：读取简历/项目源码与受控 Diff 落盘"
+    description: "本地文件服务：读取工作区简历与项目资料，并在审批后保存新版简历"
     command: "${PYTHON}"
     args: ["-m", "mcp_hub.filesystem_server"]
     env: {}
@@ -27,7 +27,7 @@ servers:
     enabled: true
     transport: stdio
     namespace: web
-    description: "外部网页抓取 MCP Server：抓取招聘 JD 与公开技术文章（输出经安全网关扫描）"
+    description: "网页抓取服务：读取公开招聘 JD 与技术文章内容（自动过滤异常指令）"
     command: "${PYTHON}"
     args: ["-m", "mcp_hub.fetch_server"]
     env: {}

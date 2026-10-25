@@ -1,7 +1,7 @@
 ---
 skill_id: interview_postmortem
-name: 面试复盘沉淀与薄弱点追踪
-description: 当用户粘贴面试复盘笔记、问答记录或总结答错/卡壳的知识点，希望结构化归因并沉淀到遗忘曲线薄弱点记忆时触发。
+name: 面试复盘总结
+description: 整理面试中答得不好或卡壳的问题，拆解失分原因并自动记入待复习的薄弱点清单。
 allowed_tools:
   - career__search_knowledge
   - career__recall_weakness_memories

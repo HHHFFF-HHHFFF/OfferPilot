@@ -1,7 +1,7 @@
 ---
 skill_id: jd_gap_analysis
-name: JD 深度解码与多源并行 Gap 分析
-description: 当用户提供目标岗位 JD 文本或链接，要求拆解岗位考察重点、对照个人简历与知识库找出差距并规划备考方向时触发。
+name: 岗位匹配诊断
+description: 提供目标岗位 JD 或链接后，自动对照你的简历、笔记与历史薄弱点，梳理核心要求与备考差距。
 allowed_tools:
   - web__fetch_webpage
   - fs__list_workspace_files

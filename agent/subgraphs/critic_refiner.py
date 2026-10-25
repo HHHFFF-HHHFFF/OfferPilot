@@ -17,6 +17,7 @@ from utils.prompt_loader import load_critic_prompts, load_refiner_prompts
 
 class CriticRefinerState(TypedDict, total=False):
     query: str
+    images: list[str]
     skill_id: str
     skill_instruction: str
     artifacts: list[ToolArtifact]
@@ -80,20 +81,24 @@ def build_critic_refiner_subgraph(model_provider):
         model = model_provider()
         if model is not None:
             try:
-                response = model.invoke(
-                    [
-                        {"role": "system", "content": load_critic_prompts()},
-                        {
-                            "role": "user",
-                            "content": (
-                                f"用户请求：{state['query']}\n"
-                                f"当前技能：{state.get('skill_id', '')}\n"
-                                f"历史记忆背景（仅作参考）：{state.get('memory_context') or '无'}\n"
-                                f"上轮核验打回意见：{feedback or '无'}\n\n"
-                                f"已采集证据：\n{evidence_block or '暂无外部工具证据'}"
-                            ),
-                        },
-                    ]
+                messages = [
+                    {"role": "system", "content": load_critic_prompts()},
+                    {
+                        "role": "user",
+                        "content": (
+                            f"用户请求：{state['query']}\n"
+                            f"当前技能：{state.get('skill_id', '')}\n"
+                            f"历史记忆背景（仅作参考）：{state.get('memory_context') or '无'}\n"
+                            f"上轮核验打回意见：{feedback or '无'}\n\n"
+                            f"已采集证据：\n{evidence_block or '暂无外部工具证据'}"
+                        ),
+                    },
+                ]
+                images = state.get("images") or []
+                response = (
+                    model.invoke(messages, images=images)
+                    if images and hasattr(model, "enable_vision")
+                    else model.invoke(messages)
                 )
                 content = getattr(response, "content", str(response)).strip()
                 if content:
@@ -195,9 +200,9 @@ def _build_deterministic_draft(state: CriticRefinerState) -> str:
     evidence_names = ", ".join(item["tool_name"] for item in state.get("artifacts", [])) or "本地上下文"
     if skill_id == "code_grounded_resume":
         return (
-            "## 代码级防穿帮简历改写方案\n\n"
-            f"已核对工具证据：`{evidence_names}`。\n\n"
-            "### Critic 尖锐问题定位\n"
+            "## 简历定向优化建议\n\n"
+            f"已核对参考资料：`{evidence_names}`。\n\n"
+            "### 重点优化方向\n"
             f"{state.get('critic_notes', '')}\n\n"
             "### 建议改写重点（基于仓库真实模块）\n"
             "- **编排层（`agent/graph.py`）**：使用 LangGraph `StateGraph` 显式状态机替代高层黑盒 `create_agent`，支持 Fast-Path、动态 `Send` 并发扇出、`critic_refiner` 子图隔离与 `interrupt()` 人工审批断点续跑。\n"

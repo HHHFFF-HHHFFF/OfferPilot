@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 
-import { DeviceIcon, ShieldIcon, SparklesIcon } from "./Icons";
+import { DeviceIcon, ShieldIcon, SparklesIcon, TargetIcon } from "./Icons";
 
 type LoginScreenProps = {
   loading: boolean;
@@ -18,69 +18,107 @@ export function LoginScreen({ loading, error, onLogin }: LoginScreenProps) {
   }
 
   return (
-    <main className="login-page">
-      <section className="login-showcase" aria-label="产品介绍">
-        <div className="brand-lockup brand-lockup--light">
+    <main className="auth-page">
+      <section className="auth-hero" aria-label="产品介绍">
+        <div className="auth-hero__brand">
           <span className="brand-mark"><DeviceIcon /></span>
           <span>OfferPilot</span>
         </div>
-        <div className="showcase-content">
-          <span className="eyebrow eyebrow--dark"><SparklesIcon /> LangGraph × MCP × Skills</span>
-          <h1>面向 AI 工程师的<br />求职多智能体工作台。</h1>
-          <p>基于 LangGraph StateGraph 显式编排、双向 MCP 协议与渐进式 Skills，打通 JD 诊断、代码级防穿帮改简历与面试复盘记忆闭环。</p>
-          <div className="capability-list">
-            <div><span>01</span><p><strong>DAG 并行编排</strong>Send API 并发拉取 JD、本地源码、混合 RAG 与薄弱点</p></div>
-            <div><span>02</span><p><strong>HITL 审批落盘</strong>Checkpointer 断点挂起，Diff 确认后再安全写入新简历</p></div>
-            <div><span>03</span><p><strong>双向 MCP 生态</strong>自研 Career-Context MCP Server 支持跨 IDE 复用</p></div>
+
+        <div className="auth-hero__body">
+          <span className="auth-kicker">
+            <SparklesIcon /> LangGraph · MCP · Progressive Skills
+          </span>
+          <h1>多智能体求职<br />辅助工作台</h1>
+          <p className="auth-lead">
+            将 JD 深度诊断、有据可查的简历优化与面试复盘记忆整合到同一工作空间，让每一次投递和面试都有清晰沉淀。
+          </p>
+
+          <div className="auth-features">
+            <div className="auth-feature">
+              <span className="auth-feature__icon"><TargetIcon /></span>
+              <div>
+                <strong>并行多源诊断</strong>
+                <p>通过 LangGraph 并行拉取 JD、本地简历、知识库与历史薄弱点，秒级输出匹配矩阵。</p>
+              </div>
+            </div>
+            <div className="auth-feature">
+              <span className="auth-feature__icon"><ShieldIcon /></span>
+              <div>
+                <strong>人工 Diff 审批落盘</strong>
+                <p>高危文件写入前自动挂起等待确认，展示红绿差异预览，永不静默覆盖主简历。</p>
+              </div>
+            </div>
+            <div className="auth-feature">
+              <span className="auth-feature__icon"><SparklesIcon /></span>
+              <div>
+                <strong>双向 MCP 与渐进式 Skills</strong>
+                <p>按需加载业务 SOP 节省上下文，自研知识与记忆服务支持跨 IDE 复用。</p>
+              </div>
+            </div>
           </div>
         </div>
-        <p className="showcase-footnote">OfferPilot Agent Engineering Platform · 2026</p>
+
+        <p className="auth-hero__foot">OfferPilot Workspace · 2026</p>
       </section>
 
-      <section className="login-panel">
-        <div className="login-card">
-          <div className="mobile-brand brand-lockup">
+      <section className="auth-form-pane">
+        <div className="auth-card">
+          <div className="auth-card__mobile-brand">
             <span className="brand-mark"><DeviceIcon /></span>
             <span>OfferPilot</span>
           </div>
-          <span className="eyebrow"><ShieldIcon /> 安全工作台入口</span>
-          <h2>欢迎回到 OfferPilot</h2>
-          <p className="login-subtitle">使用求职主账户（candidate）或只读演示账户（demo）登录。</p>
 
-          <form onSubmit={handleSubmit}>
-            <label htmlFor="user-id">用户 ID</label>
-            <input
-              id="user-id"
-              autoComplete="username"
-              inputMode="text"
-              placeholder="例如 candidate"
-              value={userId}
-              onChange={(event) => setUserId(event.target.value)}
-              disabled={loading}
-              required
-            />
-            <label htmlFor="password">密码</label>
-            <input
-              id="password"
-              type="password"
-              autoComplete="current-password"
-              placeholder="请输入登录密码"
-              minLength={8}
-              maxLength={128}
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              disabled={loading}
-              required
-            />
-            {error && <div className="form-error" role="alert">{error}</div>}
-            <button className="primary-button" type="submit" disabled={loading || !userId || !password}>
-              {loading ? <span className="button-loader" /> : "进入求职工作台"}
+          <span className="auth-badge"><ShieldIcon /> 安全工作台入口</span>
+          <h2>欢迎回来</h2>
+          <p className="auth-subtitle">使用主账户（candidate）或只读演示账户（demo）登录。</p>
+
+          <form className="auth-form" onSubmit={handleSubmit}>
+            <div className="field">
+              <label htmlFor="user-id">账户 ID</label>
+              <input
+                id="user-id"
+                className="input"
+                autoComplete="username"
+                placeholder="例如 candidate"
+                value={userId}
+                onChange={(event) => setUserId(event.target.value)}
+                disabled={loading}
+                required
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="password">登录密码</label>
+              <input
+                id="password"
+                className="input"
+                type="password"
+                autoComplete="current-password"
+                placeholder="请输入 8 位以上密码"
+                minLength={8}
+                maxLength={128}
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                disabled={loading}
+                required
+              />
+            </div>
+
+            {error && <div className="notice notice--error" role="alert">{error}</div>}
+
+            <button
+              className="btn btn--primary btn--lg btn--block"
+              type="submit"
+              disabled={loading || !userId || !password}
+            >
+              {loading ? <span className="spinner spinner--sm" /> : "进入求职工作台"}
             </button>
           </form>
 
-          <div className="login-security-note">
+          <div className="auth-note">
             <ShieldIcon />
-            <span>JWT 仅保存在当前标签页，写操作强制执行 RBAC 与人工 Diff 审批。</span>
+            <span>令牌仅保存在当前浏览器标签页，所有写操作均受 RBAC 与人工审批保护。</span>
           </div>
         </div>
       </section>

@@ -2,36 +2,26 @@
   "users": [
     {
       "user_id": "candidate",
-      "display_name": "求职主账户（AI 工程师）",
-      "target_role": "AI 应用 / Agent 开发工程师",
+      "display_name": "同学",
+      "target_role": "通用求职方向",
       "role": "admin"
     },
     {
       "user_id": "demo",
-      "display_name": "面试演示账户（只读）",
-      "target_role": "AI 应用开发工程师",
+      "display_name": "访客",
+      "target_role": "只读体验",
       "role": "member"
     }
   ],
   "applications": [
     {
-      "application_id": "app_demo_bytedance",
+      "application_id": "app_demo_sample",
       "user_id": "candidate",
-      "company": "字节跳动",
-      "role": "AI 应用开发工程师（Agent 编排方向）",
+      "company": "示例公司",
+      "role": "目标岗位（可编辑或删除）",
       "jd_url": "",
-      "jd_summary": "负责大模型 Agent 状态机编排、Function Calling/MCP 工具生态接入、混合 RAG 与离线评测。",
+      "jd_summary": "你可以在「投递看板」中新增自己的真实目标公司与 JD 摘要。",
       "stage": "preparing",
-      "resume_version_id": null
-    },
-    {
-      "application_id": "app_demo_tencent",
-      "user_id": "candidate",
-      "company": "腾讯",
-      "role": "大模型应用开发工程师",
-      "jd_url": "",
-      "jd_summary": "熟悉 LangGraph 多智能体编排、上下文工程、长任务状态恢复与安全治理。",
-      "stage": "interview_1",
       "resume_version_id": null
     }
   ]

@@ -1,7 +1,7 @@
 ---
 skill_id: code_grounded_resume
-name: 代码级防穿帮简历改写
-description: 当用户要求结合真实项目源码或评测报告改写简历项目经历、生成量化 Diff、并经人工审批落盘新版简历时触发。
+name: 简历定向优化
+description: 结合本地真实项目与资料改写简历内容，生成修改对比（Diff），经你确认后再另存为新版本。
 allowed_tools:
   - fs__list_workspace_files
   - fs__read_workspace_file
