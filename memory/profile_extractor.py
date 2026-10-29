@@ -47,21 +47,27 @@ KNOWN_TECH_KEYWORDS = (
 KNOWN_COMPANIES = ("字节", "字节跳动", "腾讯", "阿里", "百度", "美团", "拼多多", "快手", "小红书", "华为")
 
 
+INVALID_ROLE_FRAGMENTS = ("jd", "如下", "描述", "要求", "链接", "改写", "优化", "分析", "对比", "模板", "【")
+
+
 def extract_profile_facts(text: str) -> list[ProfileFact]:
-    """仅提取用户明确陈述的求职目标、技术栈与时间线，自动过滤敏感信息。"""
+    """仅提取用户明确陈述的求职目标、技术栈与时间线，自动过滤敏感信息与指令性误匹配。"""
     sanitized, _ = redact_pii(" ".join(text.split()))
     facts: dict[str, ProfileFact] = {}
 
     role_match = re.search(
-        r"(?:求职|目标|投递|准备|面试)(?:的)?(?:岗位|方向|意向)(?:是|为|偏向)?\s*([^，。！？\n]{2,30})",
+        r"(?:我(?:的)?)?(?:求职|目标|投递|意向)(?:的)?(?:岗位|方向|意向)\s*(?:是|为|偏向|：|:)\s*([^，。！？\n；;]{2,30})",
         sanitized,
     )
     if role_match:
-        facts["target_role"] = ProfileFact(
-            key="target_role",
-            content=f"目标岗位：{role_match.group(1).strip()}",
-            confidence=0.92,
-        )
+        candidate = role_match.group(1).strip()
+        lowered = candidate.lower()
+        if candidate and not any(noise in lowered for noise in INVALID_ROLE_FRAGMENTS):
+            facts["target_role"] = ProfileFact(
+                key="target_role",
+                content=f"目标岗位：{candidate}",
+                confidence=0.92,
+            )
 
     timeline_match = re.search(r"(秋招|春招|暑期实习|日常实习|今年\d+月|明年\d+月)", sanitized)
     if timeline_match:

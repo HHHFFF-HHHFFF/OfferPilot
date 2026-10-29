@@ -62,6 +62,7 @@ class OfferPilotState(TypedDict, total=False):
     user_role: str
     conversation_id: str | None
     query: str
+    images: list[str]
     memory_context: str
     conversation_history: list[dict[str, str]]
     messages: Annotated[list[BaseMessage], add_messages]

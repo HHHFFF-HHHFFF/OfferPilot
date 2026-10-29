@@ -5,6 +5,34 @@ export type CurrentUser = {
   role: string;
 };
 
+export type RuntimeSettings = {
+  base_url: string;
+  chat_model_name: string;
+  embedding_model_name: string;
+  api_protocol: "chat_completions" | "responses";
+  request_timeout_seconds: number;
+  enable_vision: boolean;
+  has_api_key: boolean;
+  api_key_masked: string;
+  workspace_root: string;
+};
+
+export type ConnectionTestResult = {
+  ok: boolean;
+  latency_ms: number;
+  protocol: string;
+  model: string;
+  message: string;
+  preview: string;
+};
+
+export type ThinkingStep = {
+  round: number;
+  elapsed_ms: number;
+  stage: string;
+  content: string;
+};
+
 export type TokenResponse = {
   access_token: string;
   token_type: string;
@@ -44,6 +72,7 @@ export type AgentEvent = {
     | "plan_update"
     | "skill_activated"
     | "tool_event"
+    | "thinking_step"
     | "trace"
     | "approval_required"
     | "answer_start"
@@ -59,6 +88,9 @@ export type AgentEvent = {
   skill_name?: string;
   allowed_tools?: string[];
   steps?: PlanStep[];
+  round?: number;
+  elapsed_ms?: number;
+  stage?: string;
   tool_name?: string;
   source?: string;
   status?: "running" | "done" | "fallback" | "blocked";
@@ -74,6 +106,10 @@ export type ChatMessage = {
   id: string;
   role: "user" | "assistant";
   content: string;
+  images?: string[];
+  thinkingSteps?: ThinkingStep[];
+  startedAtMs?: number;
+  totalElapsedMs?: number;
   traces?: string[];
   planSteps?: PlanStep[];
   toolEvents?: ToolEventRecord[];

@@ -1,5 +1,6 @@
 import type {
   AgentEvent,
+  ConnectionTestResult,
   ConversationDetail,
   ConversationSummary,
   CurrentUser,
@@ -8,6 +9,7 @@ import type {
   KnowledgeDocument,
   MCPServerStatus,
   MemoryItem,
+  RuntimeSettings,
   SkillSummary,
   TokenResponse,
 } from "../types";
@@ -62,6 +64,58 @@ export function login(userId: string, password: string): Promise<TokenResponse> 
 export function getCurrentUser(token: string): Promise<CurrentUser> {
   return requestJson<CurrentUser>("/api/v1/users/me", {
     headers: authHeaders(token),
+  });
+}
+
+export function updateCurrentUser(
+  token: string,
+  payload: { display_name?: string; target_role?: string },
+): Promise<CurrentUser> {
+  return requestJson<CurrentUser>("/api/v1/users/me", {
+    method: "PATCH",
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function getRuntimeSettings(token: string): Promise<RuntimeSettings> {
+  return requestJson<RuntimeSettings>("/api/v1/settings/runtime", {
+    headers: authHeaders(token),
+  });
+}
+
+export function updateRuntimeSettings(
+  token: string,
+  payload: {
+    base_url?: string;
+    chat_model_name?: string;
+    api_key?: string;
+    api_protocol?: "chat_completions" | "responses";
+    request_timeout_seconds?: number;
+    enable_vision?: boolean;
+  },
+): Promise<RuntimeSettings> {
+  return requestJson<RuntimeSettings>("/api/v1/settings/runtime", {
+    method: "PATCH",
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function testRuntimeConnection(
+  token: string,
+  payload: {
+    base_url?: string;
+    api_key?: string;
+    chat_model_name?: string;
+    api_protocol?: "chat_completions" | "responses";
+    request_timeout_seconds?: number;
+  },
+): Promise<ConnectionTestResult> {
+  return requestJson<ConnectionTestResult>("/api/v1/settings/test-connection", {
+    method: "POST",
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
   });
 }
 
@@ -294,6 +348,7 @@ export async function streamChat(options: {
   token: string;
   query: string;
   conversationId: string;
+  images?: string[];
   signal: AbortSignal;
   onEvent: (event: AgentEvent) => void;
 }): Promise<void> {
@@ -303,6 +358,7 @@ export async function streamChat(options: {
     body: JSON.stringify({
       query: options.query,
       conversation_id: options.conversationId,
+      images: options.images || [],
     }),
     signal: options.signal,
   });

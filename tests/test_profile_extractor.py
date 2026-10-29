@@ -14,6 +14,12 @@ def test_extracts_career_profile_and_redacts_pii():
     assert "a@b.com" not in facts["target_role"].content
 
 
+def test_ignores_prompt_template_phrases_like_target_role_jd():
+    prompt = "请帮我分析以下目标岗位 JD，对比我的简历和知识库找出匹配点与差距"
+    facts = {fact.key: fact for fact in extract_profile_facts(prompt)}
+    assert "target_role" not in facts
+
+
 def test_extracts_weakness_candidates_from_postmortem():
     text = "今天腾讯一面复盘：问到 LangGraph 和 MCP 的时候答崩了，电话 13900001111"
     items = extract_weakness_candidates(text)

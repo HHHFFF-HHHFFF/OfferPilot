@@ -24,6 +24,8 @@ from api.schemas import (
     ApplicationUpdateRequest,
     ApprovalDecisionRequest,
     ChatRequest,
+    ConnectionTestRequest,
+    ConnectionTestResponse,
     ConversationDetailResponse,
     ConversationMessageResponse,
     ConversationSummaryResponse,
@@ -37,8 +39,11 @@ from api.schemas import (
     MemoryItemResponse,
     MemoryUpdateRequest,
     RunTraceResponse,
+    RuntimeSettingsResponse,
+    RuntimeSettingsUpdateRequest,
     SkillSummaryResponse,
     TokenResponse,
+    UpdateProfileRequest,
 )
 from api.settings import ApiSettings
 from auth.service import AuthService, AuthSettings, AuthenticationError
@@ -266,6 +271,92 @@ def create_app(
             display_name=identity.user.display_name,
             target_role=identity.user.target_role,
             role=identity.role,
+        )
+
+    @app.patch("/api/v1/users/me", response_model=CurrentUserResponse)
+    def update_current_user(
+        payload: UpdateProfileRequest,
+        identity: CurrentIdentity = Depends(current_identity),
+    ):
+        updated = support_repository.upsert_user(
+            identity.user.user_id,
+            display_name=(payload.display_name or identity.user.display_name).strip(),
+            target_role=(payload.target_role or identity.user.target_role).strip(),
+        )
+        return CurrentUserResponse(
+            user_id=updated.user_id,
+            display_name=updated.display_name,
+            target_role=updated.target_role,
+            role=identity.role,
+        )
+
+    def _serialize_runtime_settings() -> RuntimeSettingsResponse:
+        from model.factory import get_effective_runtime_config
+
+        cfg = get_effective_runtime_config()
+        api_key = cfg["api_key"]
+        masked = f"{api_key[:6]}...{api_key[-4:]}" if len(api_key) >= 12 else ("已配置" if api_key else "")
+        return RuntimeSettingsResponse(
+            base_url=cfg["base_url"],
+            chat_model_name=cfg["chat_model_name"],
+            embedding_model_name=cfg["embedding_model_name"],
+            api_protocol=cfg["api_protocol"],
+            request_timeout_seconds=cfg["request_timeout_seconds"],
+            enable_vision=cfg["enable_vision"],
+            has_api_key=bool(api_key),
+            api_key_masked=masked,
+            workspace_root=mcp_manager.workspace_root,
+        )
+
+    @app.get("/api/v1/settings/runtime", response_model=RuntimeSettingsResponse)
+    def get_runtime_settings(_: CurrentIdentity = Depends(current_identity)):
+        return _serialize_runtime_settings()
+
+    @app.patch("/api/v1/settings/runtime", response_model=RuntimeSettingsResponse)
+    def update_runtime_settings(
+        payload: RuntimeSettingsUpdateRequest,
+        _: CurrentIdentity = Depends(admin_identity),
+    ):
+        from model.factory import save_local_runtime_settings
+
+        updates: dict[str, Any] = {}
+        if payload.base_url is not None:
+            updates["base_url"] = payload.base_url
+        if payload.chat_model_name is not None:
+            updates["chat_model_name"] = payload.chat_model_name
+        if payload.api_key is not None and payload.api_key.strip():
+            updates["api_key"] = payload.api_key.strip()
+        if payload.api_protocol is not None:
+            updates["api_protocol"] = payload.api_protocol
+        if payload.request_timeout_seconds is not None:
+            updates["request_timeout_seconds"] = payload.request_timeout_seconds
+        if payload.enable_vision is not None:
+            updates["enable_vision"] = payload.enable_vision
+        if updates:
+            save_local_runtime_settings(updates)
+        return _serialize_runtime_settings()
+
+    @app.post("/api/v1/settings/test-connection", response_model=ConnectionTestResponse)
+    def test_runtime_connection(
+        payload: ConnectionTestRequest,
+        _: CurrentIdentity = Depends(admin_identity),
+    ):
+        from model.factory import test_llm_connection
+
+        result = test_llm_connection(
+            base_url=payload.base_url,
+            api_key=payload.api_key,
+            chat_model_name=payload.chat_model_name,
+            api_protocol=payload.api_protocol,
+            request_timeout_seconds=payload.request_timeout_seconds,
+        )
+        return ConnectionTestResponse(
+            ok=result.ok,
+            latency_ms=result.latency_ms,
+            protocol=result.protocol,
+            model=result.model,
+            message=result.message,
+            preview=result.preview,
         )
 
     # ---------- MCP & Skills 状态可观测接口 ----------
@@ -625,6 +716,7 @@ def create_app(
                     conversation_id=conversation.conversation_id,
                     conversation_history=working_memory.recent_messages,
                     memory_context=memory_context,
+                    images=payload.images,
                 ):
                     if event.get("skill_id"):
                         active_skill = str(event["skill_id"])

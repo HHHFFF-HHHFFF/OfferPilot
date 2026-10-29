@@ -342,7 +342,12 @@ def build_offerpilot_graph(
                         ),
                     },
                 ]
-                response = runnable.invoke(messages)
+                images = state.get("images") or []
+                response = (
+                    runnable.invoke(messages, images=images)
+                    if images and hasattr(runnable, "enable_vision")
+                    else runnable.invoke(messages)
+                )
                 answer = getattr(response, "content", str(response)).strip()
             except Exception as error:
                 logger.warning("[FastExecutor] 模型调用失败，使用工具结果摘要降级：%s", error)
@@ -432,6 +437,7 @@ def build_offerpilot_graph(
         subgraph_result = critic_refiner_subgraph.invoke(
             {
                 "query": state["query"],
+                "images": state.get("images", []),
                 "skill_id": state.get("active_skill_id") or "",
                 "skill_instruction": state.get("active_skill_instruction") or "",
                 "artifacts": state.get("artifacts", []),

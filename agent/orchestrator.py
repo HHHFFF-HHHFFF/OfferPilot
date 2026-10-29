@@ -73,11 +73,9 @@ class OfferPilotOrchestrator:
             return self._explicit_model
         if self._use_llm is False:
             return None
-        if not os.environ.get("DASHSCOPE_API_KEY"):
-            return None
-        from model.factory import chat_model
+        from model.factory import get_active_chat_client
 
-        return chat_model
+        return get_active_chat_client()
 
     def stream_run(
         self,
@@ -88,6 +86,7 @@ class OfferPilotOrchestrator:
         conversation_id: str | None = None,
         conversation_history: list[dict[str, str]] | None = None,
         memory_context: str = "",
+        images: list[str] | None = None,
     ) -> Iterator[dict[str, Any]]:
         run_id = uuid.uuid4().hex
         trace_id = uuid.uuid4().hex[:16]
@@ -104,6 +103,7 @@ class OfferPilotOrchestrator:
             "user_role": user_role,
             "conversation_id": conversation_id,
             "query": query,
+            "images": list(images or []),
             "conversation_history": conversation_history or [],
             "memory_context": memory_context,
             "artifacts": [],
@@ -176,12 +176,34 @@ class OfferPilotOrchestrator:
             "configurable": {"thread_id": run_id},
             "recursion_limit": int(agent_config.get("recursion_limit", 20)),
         }
-        route_mode = "fast_path"
-        active_skill_id: str | None = None
+        existing_snapshot = self.graph.get_state(config)
+        route_mode = (
+            existing_snapshot.values.get("route_mode", "fast_path")
+            if existing_snapshot and existing_snapshot.values
+            else "fast_path"
+        )
+        active_skill_id: str | None = (
+            existing_snapshot.values.get("active_skill_id")
+            if existing_snapshot and existing_snapshot.values
+            else None
+        )
         collected_tools: list[dict[str, Any]] = []
         step_count = 0
+        thinking_round = 0
         interrupted_payload: dict[str, Any] | None = None
         final_answer = ""
+
+        def emit_thought(stage: str, summary: str) -> dict[str, Any]:
+            nonlocal thinking_round
+            thinking_round += 1
+            return {
+                "type": "thinking_step",
+                "run_id": run_id,
+                "round": thinking_round,
+                "elapsed_ms": int((time.perf_counter() - started_at) * 1000),
+                "stage": stage,
+                "content": summary,
+            }
 
         for update in self.graph.stream(graph_input, config=config, stream_mode="updates"):
             if "__interrupt__" in update:
@@ -201,6 +223,12 @@ class OfferPilotOrchestrator:
                     active_skill_id = node_output["active_skill_id"]
 
                 if node_name == "router_planner_node":
+                    yield emit_thought(
+                        "plan",
+                        "已理解你的需求，正在安排最合适的处理路径。"
+                        if route_mode == "plan_execute"
+                        else "问题比较明确，正在直接为你查询相关信息。",
+                    )
                     yield {
                         "type": "trace",
                         "agent": "router_planner_node",
@@ -214,6 +242,10 @@ class OfferPilotOrchestrator:
                             "steps": node_output["plan"],
                         }
                 elif node_name == "skill_loader_node":
+                    yield emit_thought(
+                        "skill",
+                        f"已启用「{node_output.get('active_skill_name')}」，正在并行查阅你的简历、笔记与历史记录。",
+                    )
                     yield {
                         "type": "skill_activated",
                         "run_id": run_id,
@@ -226,11 +258,15 @@ class OfferPilotOrchestrator:
                         "agent": "skill_loader_node",
                         "skill_id": node_output.get("active_skill_id"),
                         "content": (
-                            f"L2 按需激活 Skill「{node_output.get('active_skill_name')}」，"
-                            f"动态裁剪工具白名单为 {len(node_output.get('allowed_tools', []))} 项。"
+                            f"已按需加载技能「{node_output.get('active_skill_name')}」，"
+                            f"开放 {len(node_output.get('allowed_tools', []))} 项必要工具。"
                         ),
                     }
                 elif node_name in {"parallel_tool_worker", "fast_executor_node", "commit_action_node"}:
+                    if node_name == "fast_executor_node":
+                        yield emit_thought("execute", "已完成信息查询，正在为你整理回答。")
+                    elif node_name == "commit_action_node":
+                        yield emit_thought("commit", "审批通过，正在把新版简历安全写入工作区。")
                     for tool_rec in node_output.get("tool_calls", []):
                         collected_tools.append(tool_rec)
                         yield {
@@ -252,10 +288,11 @@ class OfferPilotOrchestrator:
                             ),
                         }
                 elif node_name == "critic_refiner_node":
+                    yield emit_thought("refine", "已梳理完所有参考资料，正在挑出关键短板并打磨建议方案。")
                     yield {
                         "type": "trace",
                         "agent": "critic_refiner_subgraph",
-                        "content": "独立上下文 Subgraph（Critic → Refiner）已完成评审与方案生成。",
+                        "content": "已完成方案评审与内容整理。",
                     }
                     if node_output.get("plan"):
                         yield {
@@ -266,11 +303,17 @@ class OfferPilotOrchestrator:
                         }
                 elif node_name == "verifier_node":
                     passed = node_output.get("verification_passed", True)
+                    yield emit_thought(
+                        "verify",
+                        "已核对所有内容与资料依据，确认准确无夸大。"
+                        if passed
+                        else "发现部分表述缺少资料依据，正在自动复查修正。",
+                    )
                     yield {
                         "type": "trace",
                         "agent": "verifier_node",
                         "content": (
-                            f"证据核验{'通过' if passed else '未通过，触发局部重试'}："
+                            f"内容核验{'通过' if passed else '未通过，触发自动修正'}："
                             f"{node_output.get('verification_feedback', '')}"
                         ),
                     }

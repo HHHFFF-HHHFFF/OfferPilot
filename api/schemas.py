@@ -27,11 +27,61 @@ class CurrentUserResponse(BaseModel):
     role: str
 
 
+class UpdateProfileRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: str | None = Field(default=None, min_length=1, max_length=60)
+    target_role: str | None = Field(default=None, min_length=1, max_length=120)
+
+
+class RuntimeSettingsResponse(BaseModel):
+    base_url: str
+    chat_model_name: str
+    embedding_model_name: str
+    api_protocol: Literal["chat_completions", "responses"]
+    request_timeout_seconds: int
+    enable_vision: bool
+    has_api_key: bool
+    api_key_masked: str
+    workspace_root: str
+
+
+class RuntimeSettingsUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    base_url: str | None = Field(default=None, min_length=8, max_length=300)
+    chat_model_name: str | None = Field(default=None, min_length=1, max_length=100)
+    api_key: str | None = Field(default=None, max_length=256)
+    api_protocol: Literal["chat_completions", "responses"] | None = None
+    request_timeout_seconds: int | None = Field(default=None, ge=15, le=300)
+    enable_vision: bool | None = None
+
+
+class ConnectionTestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    base_url: str | None = Field(default=None, max_length=300)
+    api_key: str | None = Field(default=None, max_length=256)
+    chat_model_name: str | None = Field(default=None, max_length=100)
+    api_protocol: Literal["chat_completions", "responses"] | None = None
+    request_timeout_seconds: int | None = Field(default=None, ge=15, le=300)
+
+
+class ConnectionTestResponse(BaseModel):
+    ok: bool
+    latency_ms: int
+    protocol: str
+    model: str
+    message: str
+    preview: str = ""
+
+
 class ChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     query: str = Field(min_length=1, max_length=6000)
     conversation_id: str | None = Field(default=None, min_length=1, max_length=64)
+    images: list[str] = Field(default_factory=list, max_length=4)
 
 
 class ApprovalDecisionRequest(BaseModel):

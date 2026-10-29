@@ -16,6 +16,9 @@ web/dist/
 chroma_db/
 logs/
 data/*.db
+data/*.db-wal
+data/*.db-shm
+data/local_settings.json
 data/uploads/
 data/knowledge_base/uploads/
 data/workspace/resume_*_v*.md
