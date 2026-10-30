@@ -192,6 +192,8 @@ class OfferPilotOrchestrator:
         thinking_round = 0
         interrupted_payload: dict[str, Any] | None = None
         final_answer = ""
+        streamed_parts: list[str] = []
+        streamed_started = False
 
         def emit_thought(stage: str, summary: str) -> dict[str, Any]:
             nonlocal thinking_round
@@ -205,7 +207,35 @@ class OfferPilotOrchestrator:
                 "content": summary,
             }
 
-        for update in self.graph.stream(graph_input, config=config, stream_mode="updates"):
+        for stream_mode, payload in self.graph.stream(
+            graph_input, config=config, stream_mode=["updates", "custom"]
+        ):
+            if stream_mode == "custom":
+                if not isinstance(payload, dict):
+                    continue
+                evt_type = payload.get("type")
+                if evt_type == "answer_reset":
+                    streamed_parts.clear()
+                    streamed_started = False
+                    yield {"type": "answer_reset", "content": ""}
+                elif evt_type == "answer_delta" and payload.get("content"):
+                    if not streamed_started:
+                        streamed_started = True
+                        yield {
+                            "type": "answer_start",
+                            "agent": payload.get("agent") or active_skill_id or "offerpilot",
+                            "content": "",
+                        }
+                    token = str(payload["content"])
+                    streamed_parts.append(token)
+                    yield {
+                        "type": "answer_delta",
+                        "agent": payload.get("agent") or active_skill_id or "offerpilot",
+                        "content": token,
+                    }
+                continue
+
+            update = payload
             if "__interrupt__" in update:
                 interrupt_items = update["__interrupt__"]
                 if interrupt_items:
@@ -225,9 +255,9 @@ class OfferPilotOrchestrator:
                 if node_name == "router_planner_node":
                     yield emit_thought(
                         "plan",
-                        "已理解你的需求，正在安排最合适的处理路径。"
+                        "[Planner] 已识别任务意图，安排按需技能与多源并发取证路径。"
                         if route_mode == "plan_execute"
-                        else "问题比较明确，正在直接为你查询相关信息。",
+                        else "[Planner] 属于轻量查询或追问，走 Fast-Path 快速直出。",
                     )
                     yield {
                         "type": "trace",
@@ -244,7 +274,7 @@ class OfferPilotOrchestrator:
                 elif node_name == "skill_loader_node":
                     yield emit_thought(
                         "skill",
-                        f"已启用「{node_output.get('active_skill_name')}」，正在并行查阅你的简历、笔记与历史记录。",
+                        f"[Skill · Workers] 已加载「{node_output.get('active_skill_name')}」，正通过 Send 并行拉取简历、知识库与项目上下文。",
                     )
                     yield {
                         "type": "skill_activated",
@@ -264,9 +294,9 @@ class OfferPilotOrchestrator:
                     }
                 elif node_name in {"parallel_tool_worker", "fast_executor_node", "commit_action_node"}:
                     if node_name == "fast_executor_node":
-                        yield emit_thought("execute", "已完成信息查询，正在为你整理回答。")
+                        yield emit_thought("execute", "[Fast-Executor] 已结合多轮上下文与检索资料生成回答。")
                     elif node_name == "commit_action_node":
-                        yield emit_thought("commit", "审批通过，正在把新版简历安全写入工作区。")
+                        yield emit_thought("commit", "[HITL Commit] 人工审批通过，已将新版简历安全写入工作区。")
                     for tool_rec in node_output.get("tool_calls", []):
                         collected_tools.append(tool_rec)
                         yield {
@@ -288,7 +318,13 @@ class OfferPilotOrchestrator:
                             ),
                         }
                 elif node_name == "critic_refiner_node":
-                    yield emit_thought("refine", "已梳理完所有参考资料，正在挑出关键短板并打磨建议方案。")
+                    is_write_skill = active_skill_id == "code_grounded_resume"
+                    yield emit_thought(
+                        "refine",
+                        "[Critic → Refiner] 已完成前置挑刺评审并生成简历改写方案与 Diff。"
+                        if is_write_skill
+                        else "[Refiner] 已整合多源真实资料与项目记忆，完成流式分析输出。",
+                    )
                     yield {
                         "type": "trace",
                         "agent": "critic_refiner_subgraph",
@@ -303,17 +339,21 @@ class OfferPilotOrchestrator:
                         }
                 elif node_name == "verifier_node":
                     passed = node_output.get("verification_passed", True)
+                    v_mode = node_output.get("verification_mode", "rule_only")
+                    mode_label = (
+                        "模型+规则" if v_mode == "llm_and_rule" else ("仅确定性规则" if v_mode == "rule_only" else "未通过")
+                    )
                     yield emit_thought(
                         "verify",
-                        "已核对所有内容与资料依据，确认准确无夸大。"
+                        f"[Verifier] 证据核验通过（{mode_label}），未发现夸大或编造指标。"
                         if passed
-                        else "发现部分表述缺少资料依据，正在自动复查修正。",
+                        else "[Verifier] 检出缺少资料依据的表述，触发自动复查修正。",
                     )
                     yield {
                         "type": "trace",
                         "agent": "verifier_node",
                         "content": (
-                            f"内容核验{'通过' if passed else '未通过，触发自动修正'}："
+                            f"内容核验{'通过' if passed else '未通过，触发自动修正'}（{mode_label}）："
                             f"{node_output.get('verification_feedback', '')}"
                         ),
                     }
@@ -333,10 +373,12 @@ class OfferPilotOrchestrator:
 
         latency_ms = int((time.perf_counter() - started_at) * 1000)
 
+        streamed_text = "".join(streamed_parts).strip()
+
         if interrupted_payload is not None:
             snapshot = self.graph.get_state(config)
             draft_preview = snapshot.values.get("draft_output", "") if snapshot and snapshot.values else ""
-            if draft_preview:
+            if draft_preview and not streamed_started:
                 yield {"type": "answer_start", "agent": "offerpilot", "content": ""}
                 for chunk in _chunk_text(draft_preview):
                     yield {"type": "answer_delta", "agent": "offerpilot", "content": chunk}
@@ -361,13 +403,24 @@ class OfferPilotOrchestrator:
             )
             return
 
-        yield {"type": "answer_start", "agent": active_skill_id or "offerpilot", "content": ""}
-        for chunk in _chunk_text(final_answer):
-            yield {
-                "type": "answer_delta",
-                "agent": active_skill_id or "offerpilot",
-                "content": chunk,
-            }
+        if streamed_started:
+            # 若后置节点（如 Fail-Closed 拦截说明或落盘回执）追加了后缀，仅补发增量后缀
+            if final_answer and final_answer.startswith(streamed_text) and len(final_answer) > len(streamed_text):
+                suffix = final_answer[len(streamed_text):]
+                for chunk in _chunk_text(suffix):
+                    yield {
+                        "type": "answer_delta",
+                        "agent": active_skill_id or "offerpilot",
+                        "content": chunk,
+                    }
+        else:
+            yield {"type": "answer_start", "agent": active_skill_id or "offerpilot", "content": ""}
+            for chunk in _chunk_text(final_answer):
+                yield {
+                    "type": "answer_delta",
+                    "agent": active_skill_id or "offerpilot",
+                    "content": chunk,
+                }
         yield {
             "type": "answer_end",
             "run_id": run_id,

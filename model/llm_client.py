@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+import json
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -220,6 +222,102 @@ class UniversalLLMClient:
                 break
 
         raise last_error or RuntimeError("模型调用失败")
+
+    def stream_invoke(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        images: list[str] | None = None,
+        max_tokens: int | None = None,
+        temperature: float = 0.3,
+        read_timeout_override: float | None = None,
+    ) -> Iterator[str]:
+        """原生 SSE 流式调用，兼容 Chat Completions 与 OpenAI Responses 双协议，逐 Token 产出文本。"""
+        if not self.base_url or not self.api_key or not self.model_name:
+            raise ValueError("尚未完整配置 Base URL、API Key 或模型名称")
+
+        endpoint = self._endpoint()
+        read_timeout = read_timeout_override or self.read_timeout
+
+        if self.protocol == "responses":
+            instructions, input_items = self._build_responses_input(messages, images)
+            payload: dict[str, Any] = {
+                "model": self.model_name,
+                "input": input_items,
+                "temperature": temperature,
+                "stream": True,
+            }
+            if instructions:
+                payload["instructions"] = instructions
+            if max_tokens is not None:
+                payload["max_output_tokens"] = max_tokens
+        else:
+            payload = {
+                "model": self.model_name,
+                "messages": self._attach_images_chat(messages, images),
+                "temperature": temperature,
+                "stream": True,
+            }
+            if max_tokens is not None:
+                payload["max_tokens"] = max_tokens
+
+        try:
+            with requests.post(
+                endpoint,
+                headers=self._headers(),
+                json=payload,
+                timeout=(self.connect_timeout, read_timeout),
+                stream=True,
+            ) as resp:
+                if resp.status_code >= 400:
+                    detail = resp.text.strip()[:300]
+                    raise RuntimeError(f"HTTP {resp.status_code}：{detail}")
+
+                content_type = (resp.headers.get("Content-Type") or "").lower()
+                if "application/json" in content_type:
+                    data = resp.json()
+                    if self.protocol == "responses":
+                        text = self._extract_responses_text(data)
+                    else:
+                        choices = data.get("choices") or []
+                        text = str((choices[0].get("message") or {}).get("content") or "") if choices else ""
+                    if text:
+                        yield text
+                    return
+
+                resp.encoding = "utf-8"
+                for raw_line in resp.iter_lines(decode_unicode=True):
+                    if not raw_line:
+                        continue
+                    line = raw_line.strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if not data_str or data_str == "[DONE]":
+                        continue
+                    try:
+                        event = json.loads(data_str)
+                    except json.JSONDecodeError:
+                        continue
+
+                    if self.protocol == "responses":
+                        evt_type = event.get("type")
+                        if evt_type == "response.output_text.delta":
+                            delta = event.get("delta")
+                            if isinstance(delta, str) and delta:
+                                yield delta
+                    else:
+                        choices = event.get("choices") or []
+                        if not choices:
+                            continue
+                        delta_obj = choices[0].get("delta") or {}
+                        content = delta_obj.get("content")
+                        if isinstance(content, str) and content:
+                            yield content
+        except requests.Timeout as error:
+            raise RuntimeError(
+                f"模型流式请求超时（连接上限 {self.connect_timeout:.0f}s / 读取上限 {read_timeout:.0f}s），可在设置中适当调高超时时间。"
+            ) from error
 
     def test_connection(self) -> ConnectionTestResult:
         started = time.perf_counter()

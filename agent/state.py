@@ -45,13 +45,17 @@ class ToolCallRecord(TypedDict):
     security_flagged: bool
 
 
-class PendingApproval(TypedDict):
+class PendingApproval(TypedDict, total=False):
     approval_id: str
     action_type: Literal["write_resume", "update_application", "write_note"]
     target_path: str
     title: str
     diff_preview: str
     content: str
+    content_hash: str
+    verification_mode: Literal["llm_and_rule", "rule_only", "failed", "pending"]
+    verification_feedback: str
+    evidence_sources: list[str]
     payload: dict[str, Any]
 
 
@@ -87,6 +91,7 @@ class OfferPilotState(TypedDict, total=False):
     draft_output: str
     critic_notes: str
     verification_passed: bool
+    verification_mode: Literal["llm_and_rule", "rule_only", "failed"]
     verification_feedback: str
     unsupported_claims: list[str]
     retry_count: int

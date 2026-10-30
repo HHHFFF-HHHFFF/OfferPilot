@@ -1,13 +1,20 @@
-"""Critic-Refiner 独立上下文隔离 Subgraph：将评审与重构草稿隔离在局部状态，避免污染主图上下文。"""
+"""Critic-Refiner 独立上下文隔离 Subgraph：将评审与重构草稿隔离在局部状态，避免污染主图上下文。
+
+安全约束（Fail-Closed）：
+- 绝不在模型不可用或格式解析失败时向简历注入写死的模板经历；
+- 仅当模型输出了合法的 ```markdown 候选简历正文时，才生成带 SHA-256 摘要与证据来源的待审批卡片。
+"""
 
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import re
 import uuid
 from typing import Any, TypedDict
 
+from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 
 from agent.state import PendingApproval, ToolArtifact
@@ -22,10 +29,32 @@ class CriticRefinerState(TypedDict, total=False):
     skill_instruction: str
     artifacts: list[ToolArtifact]
     memory_context: str
+    conversation_history: list[dict[str, str]]
     verification_feedback: str
     critic_notes: str
     draft_output: str
     pending_approval: PendingApproval | None
+
+
+def _render_conversation_history(
+    history: list[dict[str, str]] | None,
+    *,
+    max_messages: int = 6,
+    max_chars_per_msg: int = 2000,
+) -> str:
+    if not history:
+        return "无"
+    lines: list[str] = []
+    for item in history[-max_messages:]:
+        role = item.get("role")
+        content = str(item.get("content") or "").strip()
+        if role not in {"user", "assistant"} or not content:
+            continue
+        if len(content) > max_chars_per_msg:
+            content = content[:max_chars_per_msg] + "\n…（已截断）"
+        speaker = "用户" if role == "user" else "助手"
+        lines.append(f"[{speaker}] {content}")
+    return "\n\n".join(lines) if lines else "无"
 
 
 def _extract_resume_text(artifacts: list[ToolArtifact]) -> str:
@@ -38,6 +67,21 @@ def _extract_resume_text(artifacts: list[ToolArtifact]) -> str:
             except json.JSONDecodeError:
                 return artifact["summary"]
     return ""
+
+
+def _collect_evidence_sources(artifacts: list[ToolArtifact]) -> list[str]:
+    sources: list[str] = []
+    for item in artifacts:
+        if item.get("status") != "done":
+            continue
+        label = f"{item['tool_name']} ({item.get('source', 'local')})"
+        if label not in sources:
+            sources.append(label)
+    return sources
+
+
+def _compute_content_hash(content: str) -> str:
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
 
 
 def _build_target_resume_name(query: str) -> str:
@@ -69,13 +113,78 @@ def _build_unified_diff(original: str, updated: str, filename: str) -> str:
     return "\n".join(diff_lines) if diff_lines else "(无文本差异)"
 
 
+def _extract_fenced_resume_markdown(draft_output: str) -> str | None:
+    """严格提取模型输出中的 markdown 候选简历代码块；缺失或过短时返回 None（Fail-Closed）。"""
+    section_match = re.search(
+        r"```(?:markdown|md)\s*\n(.*?)```",
+        draft_output,
+        flags=re.DOTALL | re.IGNORECASE,
+    )
+    if section_match is None:
+        return None
+    candidate = section_match.group(1).strip()
+    if len(candidate) < 20:
+        return None
+    return candidate + "\n"
+
+
+def _build_offline_notice(state: CriticRefinerState, *, error_detail: str = "") -> str:
+    """当在线模型未配置或调用失败时，只诚实汇报已采集到的工具证据，不捏造任何简历经历。"""
+    skill_id = state.get("skill_id") or ""
+    sources = _collect_evidence_sources(state.get("artifacts", []))
+    sources_text = "、".join(f"`{src}`" for src in sources) if sources else "无"
+    reason_line = (
+        f"模型调用异常：`{error_detail}`。"
+        if error_detail
+        else "当前未配置可用的在线大模型 API Key，处于离线演示模式。"
+    )
+
+    if skill_id == "code_grounded_resume":
+        return (
+            "## 未生成简历改写审批（Fail-Closed 保护）\n\n"
+            f"- **原因**：{reason_line}\n"
+            f"- **已采集参考证据**：{sources_text}\n"
+            "- **安全策略**：为避免捏造个人经历或覆盖真实项目细节，系统在无法由模型基于证据生成完整改写稿时，"
+            "不会自动注入模板经历，也不会创建写盘审批卡片。\n"
+            "- **下一步**：请前往左侧「模型与个人设置」配置 API Key 并点击测试连接，然后重新发起改写。"
+        )
+    if skill_id == "interview_postmortem":
+        return (
+            "## 面试复盘未完成深度归因（离线模式）\n\n"
+            f"- **原因**：{reason_line}\n"
+            f"- **已检索参考证据**：{sources_text}\n"
+            "- **说明**：当前仅完成多源资料检索，尚未由大模型生成结构化归因与高分答案重构；"
+            "薄弱点记忆仅在后续提取器命中真实失分表述时才会入库，不会提前虚报写入。\n"
+            "- **下一步**：请在「模型与个人设置」接入在线模型后重新复盘。"
+        )
+    return (
+        "## 岗位诊断未完成深度生成（离线模式）\n\n"
+        f"- **原因**：{reason_line}\n"
+        f"- **已并行拉取证据**：{sources_text}\n"
+        "- **下一步**：多路只读工具已完成数据拉取；请在「模型与个人设置」配置可用模型后重新生成完整匹配矩阵与行动清单。"
+    )
+
+
 def build_critic_refiner_subgraph(model_provider):
     """构建并编译独立上下文的 Critic -> Refiner LangGraph 子图。"""
 
     def critic_node(state: CriticRefinerState) -> dict[str, Any]:
+        artifacts = state.get("artifacts", [])
+        skill_id = state.get("skill_id") or ""
+        # 分级治理：仅高风险写盘任务（简历定向改写）执行独立 Critic 前置挑刺调用；
+        # 只读分析任务（JD 诊断 / 面试复盘）跳过阻塞式前置调用，直接交由强模型流式直出以降低首字延迟并释放推理空间。
+        if skill_id != "code_grounded_resume":
+            sources = _collect_evidence_sources(artifacts)
+            return {
+                "critic_notes": (
+                    f"只读分析模式：已并行拉取多源证据（{', '.join(sources) if sources else '本地上下文'}），"
+                    "由主模型直接结合验收标准自由组织高信号分析。"
+                )
+            }
+
         evidence_block = "\n\n".join(
             f"### 证据 [{item['tool_name']}] ({item['status']})\n{item['summary']}"
-            for item in state.get("artifacts", [])
+            for item in artifacts
         )
         feedback = state.get("verification_feedback", "").strip()
         model = model_provider()
@@ -86,9 +195,10 @@ def build_critic_refiner_subgraph(model_provider):
                     {
                         "role": "user",
                         "content": (
-                            f"用户请求：{state['query']}\n"
+                            f"用户当前请求：{state['query']}\n"
                             f"当前技能：{state.get('skill_id', '')}\n"
-                            f"历史记忆背景（仅作参考）：{state.get('memory_context') or '无'}\n"
+                            f"同会话前序多轮对话：\n{_render_conversation_history(state.get('conversation_history'))}\n\n"
+                            f"长期记忆背景（仅作参考）：{state.get('memory_context') or '无'}\n"
                             f"上轮核验打回意见：{feedback or '无'}\n\n"
                             f"已采集证据：\n{evidence_block or '暂无外部工具证据'}"
                         ),
@@ -104,70 +214,113 @@ def build_critic_refiner_subgraph(model_provider):
                 if content:
                     return {"critic_notes": content}
             except Exception as error:
-                logger.warning("[CriticSubgraph] Critic 模型调用失败，使用本地结构化评审降级：%s", error)
+                logger.warning("[CriticSubgraph] Critic 模型调用失败：%s", error)
 
+        sources = _collect_evidence_sources(artifacts)
         return {
             "critic_notes": (
-                "1. 核心缺口：需把 LangGraph 显式 StateGraph 原语、并行 Send 调度、Checkpointer HITL 与双向 MCP 架构写实，避免泛泛而谈。\n"
-                "2. 防穿帮提醒：所有量化指标（Recall@3、Token 节省率、并发延迟降幅）必须能追溯至仓库 `evals/` 与代码模块。\n"
-                "3. 高频追问点：工具超时降级策略、外部抓取文本的间接提示注入防护、动态 `bind_tools` 权限边界。"
+                f"已完成多源证据采集（有效来源：{', '.join(sources) if sources else '无'}）。"
+                "离线降级模式下仅保留客观证据检查，不补充任何未经证实的个人项目经历。"
             )
         }
 
     def refiner_node(state: CriticRefinerState) -> dict[str, Any]:
         skill_id = state.get("skill_id") or ""
+        artifacts = state.get("artifacts", [])
         evidence_block = "\n\n".join(
             f"### 证据 [{item['tool_name']}] ({item['status']})\n{item['summary']}"
-            for item in state.get("artifacts", [])
+            for item in artifacts
         )
         feedback = state.get("verification_feedback", "").strip()
         model = model_provider()
         draft = ""
+        model_error = ""
 
         if model is not None:
             try:
-                response = model.invoke(
-                    [
-                        {
-                            "role": "system",
-                            "content": (
-                                f"{load_refiner_prompts()}\n\n"
-                                f"## 当前激活的 Skill SOP\n{state.get('skill_instruction', '')}"
-                            ),
-                        },
-                        {
-                            "role": "user",
-                            "content": (
-                                f"用户请求：{state['query']}\n\n"
-                                f"Critic 评审意见：\n{state.get('critic_notes', '')}\n\n"
-                                f"Verifier 打回修正意见：{feedback or '无'}\n\n"
-                                f"已采集工具证据：\n{evidence_block or '无'}"
-                            ),
-                        },
-                    ]
-                )
-                draft = getattr(response, "content", str(response)).strip()
+                refiner_messages = [
+                    {
+                        "role": "system",
+                        "content": (
+                            f"{load_refiner_prompts()}\n\n"
+                            f"## 当前激活的 Skill SOP\n{state.get('skill_instruction', '')}"
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": (
+                            f"用户当前请求：{state['query']}\n\n"
+                            f"同项目共享记忆与个人背景（跨会话演进沉淀，请直接衔接）：\n"
+                            f"{state.get('memory_context') or '无'}\n\n"
+                            f"同会话前序多轮对话（若用户追问或延续上轮 JD/简历，请务必衔接上下文）：\n"
+                            f"{_render_conversation_history(state.get('conversation_history'))}\n\n"
+                            f"前置分析要点（仅作内部参考，禁止在输出中提及 Critic/Refiner/Verifier）：\n"
+                            f"{state.get('critic_notes', '')}\n\n"
+                            f"补充修正要求（仅作内部参考，禁止在输出中提及打回/修正项）：\n"
+                            f"{feedback or '无'}\n\n"
+                            f"已采集的候选人真实资料与外部参考：\n{evidence_block or '无'}"
+                        ),
+                    },
+                ]
+                writer = None
+                try:
+                    writer = get_stream_writer()
+                except Exception:
+                    writer = None
+
+                if hasattr(model, "stream_invoke") and writer is not None:
+                    if feedback:
+                        writer({"type": "answer_reset", "content": ""})
+                    parts: list[str] = []
+                    for token in model.stream_invoke(refiner_messages):
+                        parts.append(token)
+                        writer(
+                            {
+                                "type": "answer_delta",
+                                "agent": skill_id or "offerpilot",
+                                "content": token,
+                            }
+                        )
+                    draft = "".join(parts).strip()
+                else:
+                    response = model.invoke(refiner_messages)
+                    draft = getattr(response, "content", str(response)).strip()
             except Exception as error:
-                logger.warning("[CriticSubgraph] Refiner 模型调用失败，使用结构化降级输出：%s", error)
+                model_error = str(error)
+                logger.warning("[CriticSubgraph] Refiner 模型调用失败：%s", error)
 
         if not draft:
-            draft = _build_deterministic_draft(state)
+            return {
+                "draft_output": _build_offline_notice(state, error_detail=model_error),
+                "pending_approval": None,
+            }
 
         pending_approval: PendingApproval | None = None
         if skill_id == "code_grounded_resume":
-            original_resume = _extract_resume_text(state.get("artifacts", [])) or "# 个人主简历\n"
-            target_file = _build_target_resume_name(state["query"])
-            proposed_resume = _build_proposed_resume_markdown(original_resume, draft)
-            diff_preview = _build_unified_diff(original_resume, proposed_resume, target_file)
-            pending_approval = {
-                "approval_id": uuid.uuid4().hex[:12],
-                "action_type": "write_resume",
-                "target_path": target_file,
-                "title": f"保存定向改写简历至 {target_file}",
-                "diff_preview": diff_preview,
-                "content": proposed_resume,
-                "payload": {"relative_path": target_file},
-            }
+            proposed_resume = _extract_fenced_resume_markdown(draft)
+            if proposed_resume is None:
+                draft = (
+                    draft.rstrip()
+                    + "\n\n---\nℹ️ **未触发写盘审批（Fail-Closed）**：模型回复中未包含标准的 "
+                    "```markdown 完整简历代码块，系统已跳过文件写入审批以避免生成不完整或错位内容。"
+                )
+            else:
+                original_resume = _extract_resume_text(artifacts) or "# 个人主简历\n"
+                target_file = _build_target_resume_name(state["query"])
+                diff_preview = _build_unified_diff(original_resume, proposed_resume, target_file)
+                pending_approval = {
+                    "approval_id": uuid.uuid4().hex[:12],
+                    "action_type": "write_resume",
+                    "target_path": target_file,
+                    "title": f"保存定向改写简历至 {target_file}",
+                    "diff_preview": diff_preview,
+                    "content": proposed_resume,
+                    "content_hash": _compute_content_hash(proposed_resume),
+                    "verification_mode": "pending",
+                    "verification_feedback": "",
+                    "evidence_sources": _collect_evidence_sources(artifacts),
+                    "payload": {"relative_path": target_file},
+                }
 
         return {
             "draft_output": draft,
@@ -181,54 +334,3 @@ def build_critic_refiner_subgraph(model_provider):
     subgraph.add_edge("critic_node", "refiner_node")
     subgraph.add_edge("refiner_node", END)
     return subgraph.compile()
-
-
-def _build_proposed_resume_markdown(original_resume: str, draft_output: str) -> str:
-    section_match = re.search(r"```markdown\s*(.*?)```", draft_output, flags=re.DOTALL)
-    if section_match:
-        return section_match.group(1).strip() + "\n"
-    addition = (
-        "\n\n## 定向岗位强化亮点（已通过代码级证据核验）\n"
-        "- **LangGraph 原语编排**：以显式 `StateGraph` + `Send` 并行扇出 + 独立 Subgraph + `SqliteSaver` Checkpointer 实现可中断审批的多智能体工作流。\n"
-        "- **双向 MCP 与渐进式 Skills**：落地标准 MCP Host/Client 管理器与自研 `career-context-mcp` Server，并基于 L1→L2→L3 渐进式披露实现动态 `bind_tools` 裁剪。\n"
-    )
-    return original_resume.rstrip() + addition
-
-
-def _build_deterministic_draft(state: CriticRefinerState) -> str:
-    skill_id = state.get("skill_id") or ""
-    evidence_names = ", ".join(item["tool_name"] for item in state.get("artifacts", [])) or "本地上下文"
-    if skill_id == "code_grounded_resume":
-        return (
-            "## 简历定向优化建议\n\n"
-            f"已核对参考资料：`{evidence_names}`。\n\n"
-            "### 重点优化方向\n"
-            f"{state.get('critic_notes', '')}\n\n"
-            "### 建议改写重点（基于仓库真实模块）\n"
-            "- **编排层（`agent/graph.py`）**：使用 LangGraph `StateGraph` 显式状态机替代高层黑盒 `create_agent`，支持 Fast-Path、动态 `Send` 并发扇出、`critic_refiner` 子图隔离与 `interrupt()` 人工审批断点续跑。\n"
-            "- **双向 MCP 与 Skills（`mcp_hub/`、`skills/engine.py`）**：接入多路标准 MCP Server 并把混合 RAG/分层记忆封装为可跨 IDE 复用的 `career-context-mcp` Server；通过 L1→L2→L3 渐进式披露动态裁剪可见工具。\n"
-            "- **防穿帮深挖自检题**：\n"
-            "  1. `interrupt()` 挂起后若服务重启，如何通过 `SqliteSaver` 与 `Command(resume=...)` 恢复？\n"
-            "  2. 外部网页抓取返回间接提示注入文本时，安全网关如何拦截并隔离？\n"
-        )
-    if skill_id == "interview_postmortem":
-        return (
-            "## 面试复盘结构化归因报告\n\n"
-            f"已联动知识库与历史盲区证据：`{evidence_names}`。\n\n"
-            "### 1. 本场失分根因拆解\n"
-            f"{state.get('critic_notes', '')}\n\n"
-            "### 2. 高分答题重构要点\n"
-            "- 结论先行说明工程取舍（为何选 LangGraph 原语而非纯黑盒或从零造轮子）；\n"
-            "- 补齐生产边界：Checkpointer 状态持久化、超时熔断、间接提示注入防护与离线评测指标。\n\n"
-            "### 3. 已沉淀待复习薄弱点\n"
-            "- 系统已自动脱敏并写入遗忘曲线薄弱点记忆，可在「记忆与薄弱点」控制台按复习日期追踪。\n"
-        )
-    return (
-        "## JD 深度解码与多源并行 Gap 分析报告\n\n"
-        f"已并行汇总多源证据：`{evidence_names}`。\n\n"
-        "### 1. 匹配度与关键缺口\n"
-        f"{state.get('critic_notes', '')}\n\n"
-        "### 2. 备考行动建议\n"
-        "1. 优先强化 LangGraph 状态机持久化、MCP 安全治理与渐进式 Skill 上下文工程；\n"
-        "2. 可直接输入“结合我本地源码按这个 JD 改写简历并保存”触发代码级改写与 HITL Diff 审批闭环。\n"
-    )

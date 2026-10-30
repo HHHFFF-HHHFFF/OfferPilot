@@ -415,10 +415,15 @@ class ToolRuntime:
                 security_flagged=False,
             )
 
+        effective_max_chars = (
+            max(self.compaction_chars, 6000)
+            if tool_name == "fs__read_workspace_file"
+            else self.compaction_chars
+        )
         report = sanitize_external_tool_output(
             raw_output,
             source_name=tool_name,
-            max_chars=self.compaction_chars,
+            max_chars=effective_max_chars,
             untrusted=spec.untrusted_output,
         )
         duration_ms = int((time.perf_counter() - started) * 1000)
@@ -483,15 +488,71 @@ class ToolRuntime:
         os.environ["OFFERPILOT_WORKSPACE_ROOT"] = self.workspace_root
         return filesystem_server.list_workspace_files(subdir=args.get("subdir", ""))
 
+    def _load_uploaded_resume_from_kb(self, max_chars: int = 6000) -> str | None:
+        """当工作区 resume_master.md 仍为示例模板时，自动回退读取用户在资料库中上传的真实简历全文。"""
+        docs = [
+            doc
+            for doc in self.support_repository.list_knowledge_documents()
+            if doc.status == "indexed" and doc.chunk_count > 0
+        ]
+        if not docs:
+            return None
+
+        builtin_samples = {
+            "langgraph_architecture_notes.md",
+            "mcp_and_skills_design.md",
+            "rag_engineering_notes.md",
+            "interview_prep_checklist.md",
+        }
+        candidates = [doc for doc in docs if doc.filename not in builtin_samples]
+        if not candidates:
+            return None
+
+        def _score(doc) -> tuple[int, str]:
+            name = doc.filename.lower()
+            score = 0
+            if any(k in name for k in ("简历", "resume", "cv")):
+                score += 10
+            if name.endswith(".pdf"):
+                score += 4
+            if any(k in name for k in ("ai", "开发", "工程", "算法", "后端", "前端")):
+                score += 2
+            return (score, doc.updated_at)
+
+        best = max(candidates, key=_score)
+        chunks = self.support_repository.list_document_chunks(best.document_id)
+        ordered_texts = [c.content.strip() for c in chunks if c.content and c.content.strip()]
+        if not ordered_texts:
+            return None
+        full_text = "\n\n".join(ordered_texts)
+        truncated = len(full_text) > max_chars
+        return json.dumps(
+            {
+                "path": best.filename,
+                "source": "uploaded_knowledge_base_resume",
+                "truncated": truncated,
+                "content": full_text[:max_chars],
+            },
+            ensure_ascii=False,
+        )
+
     def _local_read_workspace(self, args: dict[str, Any]) -> str:
         import os
         from mcp_hub import filesystem_server
 
         os.environ["OFFERPILOT_WORKSPACE_ROOT"] = self.workspace_root
-        return filesystem_server.read_workspace_file(
-            relative_path=args["relative_path"],
-            max_chars=args.get("max_chars", 6000),
+        relative_path = args["relative_path"]
+        max_chars = args.get("max_chars", 6000)
+        raw = filesystem_server.read_workspace_file(
+            relative_path=relative_path,
+            max_chars=max_chars,
         )
+        if relative_path in {"resume_master.md", "./resume_master.md"}:
+            if "个人主简历模板" in raw or "OfferPilot 示例" in raw:
+                kb_resume = self._load_uploaded_resume_from_kb(max_chars=max_chars)
+                if kb_resume:
+                    return kb_resume
+        return raw
 
     def _local_write_workspace(self, args: dict[str, Any]) -> str:
         import os

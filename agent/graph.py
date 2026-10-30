@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -19,6 +20,7 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send, interrupt
 
@@ -115,7 +117,7 @@ def _build_parallel_dispatch(query: str, skill_id: str | None) -> list[ToolDispa
                 {
                     "step_id": "search_kb",
                     "tool_name": "career__search_knowledge",
-                    "arguments": {"query": query[:160], "top_k": 3},
+                    "arguments": {"query": query[:240], "top_k": 6},
                 },
                 {
                     "step_id": "recall_weaknesses",
@@ -148,7 +150,7 @@ def _build_parallel_dispatch(query: str, skill_id: str | None) -> list[ToolDispa
                 {
                     "step_id": "search_kb",
                     "tool_name": "career__search_knowledge",
-                    "arguments": {"query": query[:160], "top_k": 3},
+                    "arguments": {"query": query[:240], "top_k": 6},
                 },
                 {
                     "step_id": "read_checklist",
@@ -166,7 +168,7 @@ def _build_parallel_dispatch(query: str, skill_id: str | None) -> list[ToolDispa
                 {
                     "step_id": "search_kb",
                     "tool_name": "career__search_knowledge",
-                    "arguments": {"query": query[:160], "top_k": 3},
+                    "arguments": {"query": query[:240], "top_k": 6},
                 },
                 {
                     "step_id": "recall_weaknesses",
@@ -184,6 +186,47 @@ def _build_parallel_dispatch(query: str, skill_id: str | None) -> list[ToolDispa
             ]
         )
     return items
+
+
+def _format_history_as_messages(
+    history: list[dict[str, str]] | None,
+    *,
+    max_messages: int = 6,
+    max_chars_per_msg: int = 3000,
+) -> list[dict[str, str]]:
+    """将最近多轮对话整理为标准 user/assistant 消息列表，注入模型上下文。"""
+    if not history:
+        return []
+    recent = history[-max_messages:]
+    formatted: list[dict[str, str]] = []
+    for item in recent:
+        role = item.get("role")
+        content = str(item.get("content") or "").strip()
+        if role not in {"user", "assistant"} or not content:
+            continue
+        if len(content) > max_chars_per_msg:
+            content = content[:max_chars_per_msg] + "\n…（已截断过长历史）"
+        formatted.append({"role": role, "content": content})
+    return formatted
+
+
+def _format_history_as_text(
+    history: list[dict[str, str]] | None,
+    *,
+    max_messages: int = 6,
+    max_chars_per_msg: int = 1800,
+) -> str:
+    """将最近多轮对话整理为可读文本块，供 Planner 与 Critic-Refiner 子图引用。"""
+    msgs = _format_history_as_messages(
+        history, max_messages=max_messages, max_chars_per_msg=max_chars_per_msg
+    )
+    if not msgs:
+        return ""
+    lines = []
+    for msg in msgs:
+        speaker = "用户" if msg["role"] == "user" else "助手"
+        lines.append(f"[{speaker}] {msg['content']}")
+    return "\n\n".join(lines)
 
 
 def _parse_json_object(text: str) -> dict[str, Any]:
@@ -215,6 +258,14 @@ def build_offerpilot_graph(
     def router_planner_node(state: OfferPilotState) -> dict[str, Any]:
         query = state["query"]
         l1_catalog = skills_engine.render_l1_catalog()
+        history_text = _format_history_as_text(
+            state.get("conversation_history"), max_messages=4, max_chars_per_msg=600
+        )
+        planner_user_content = (
+            f"最近会话上下文：\n{history_text}\n\n当前用户新消息：{query}"
+            if history_text
+            else query
+        )
         decision: PlannerDecision | None = None
         model = model_provider()
         if model is not None:
@@ -229,7 +280,7 @@ def build_offerpilot_graph(
                                 '"reason":"...","steps":["..."]}'
                             ),
                         },
-                        {"role": "user", "content": query},
+                        {"role": "user", "content": planner_user_content},
                     ]
                 )
                 raw = getattr(response, "content", str(response))
@@ -331,24 +382,41 @@ def build_offerpilot_graph(
                     include_write=False,
                 )
                 runnable = model.bind_tools(bound_tools) if hasattr(model, "bind_tools") else model
-                messages = [
+                history_messages = _format_history_as_messages(
+                    state.get("conversation_history"), max_messages=6, max_chars_per_msg=3200
+                )
+                messages: list[dict[str, Any]] = [
                     {"role": "system", "content": load_executor_prompts()},
+                    *history_messages,
                     {
                         "role": "user",
                         "content": (
-                            f"历史记忆（仅作参考）：{state.get('memory_context') or '无'}\n"
-                            f"工具 [{exec_result.tool_name}] 返回结果：\n{exec_result.output}\n\n"
-                            f"请直接回答用户问题：{query}"
+                            f"补充长期记忆（仅作参考）：{state.get('memory_context') or '无'}\n"
+                            f"本轮工具 [{exec_result.tool_name}] 检索结果：\n{exec_result.output}\n\n"
+                            f"请结合上方完整的多轮对话上下文与本轮检索资料，直接回答当前问题：{query}"
                         ),
                     },
                 ]
                 images = state.get("images") or []
-                response = (
-                    runnable.invoke(messages, images=images)
-                    if images and hasattr(runnable, "enable_vision")
-                    else runnable.invoke(messages)
-                )
-                answer = getattr(response, "content", str(response)).strip()
+                writer = None
+                try:
+                    writer = get_stream_writer()
+                except Exception:
+                    writer = None
+
+                if hasattr(model, "stream_invoke") and writer is not None:
+                    parts: list[str] = []
+                    for token in model.stream_invoke(messages, images=images if images else None):
+                        parts.append(token)
+                        writer({"type": "answer_delta", "agent": "offerpilot", "content": token})
+                    answer = "".join(parts).strip()
+                else:
+                    response = (
+                        runnable.invoke(messages, images=images)
+                        if images and hasattr(runnable, "enable_vision")
+                        else runnable.invoke(messages)
+                    )
+                    answer = getattr(response, "content", str(response)).strip()
             except Exception as error:
                 logger.warning("[FastExecutor] 模型调用失败，使用工具结果摘要降级：%s", error)
 
@@ -434,17 +502,34 @@ def build_offerpilot_graph(
         return {"artifacts": [artifact], "tool_calls": [record]}
 
     def critic_refiner_node(state: OfferPilotState) -> dict[str, Any]:
-        subgraph_result = critic_refiner_subgraph.invoke(
-            {
-                "query": state["query"],
-                "images": state.get("images", []),
-                "skill_id": state.get("active_skill_id") or "",
-                "skill_instruction": state.get("active_skill_instruction") or "",
-                "artifacts": state.get("artifacts", []),
-                "memory_context": state.get("memory_context", ""),
-                "verification_feedback": state.get("verification_feedback", ""),
-            }
-        )
+        sub_input = {
+            "query": state["query"],
+            "images": state.get("images", []),
+            "skill_id": state.get("active_skill_id") or "",
+            "skill_instruction": state.get("active_skill_instruction") or "",
+            "artifacts": state.get("artifacts", []),
+            "memory_context": state.get("memory_context", ""),
+            "conversation_history": state.get("conversation_history", []),
+            "verification_feedback": state.get("verification_feedback", ""),
+        }
+        parent_writer = None
+        try:
+            parent_writer = get_stream_writer()
+        except Exception:
+            parent_writer = None
+
+        subgraph_result: dict[str, Any] = {}
+        if parent_writer is not None:
+            for mode, chunk in critic_refiner_subgraph.stream(
+                sub_input, stream_mode=["values", "custom"]
+            ):
+                if mode == "custom":
+                    parent_writer(chunk)
+                elif isinstance(chunk, dict):
+                    subgraph_result = chunk
+        else:
+            subgraph_result = critic_refiner_subgraph.invoke(sub_input)
+
         updated_plan = list(state.get("plan", []))
         for idx, step in enumerate(updated_plan):
             if idx <= 2:
@@ -458,12 +543,24 @@ def build_offerpilot_graph(
 
     def verifier_node(state: OfferPilotState) -> dict[str, Any]:
         draft = state.get("draft_output", "")
+        pending = state.get("pending_approval")
         artifacts = state.get("artifacts", [])
         retry_count = int(state.get("retry_count", 0))
-        unsupported = _check_unverified_numeric_claims(draft, artifacts)
+
+        # 若存在待落盘简历，直接对最终待写入正文做核验，防止“解释文本过审、落盘正文夹带未证实指标”
+        verify_target = pending["content"] if pending and pending.get("content") else draft
+        unsupported = _check_unverified_numeric_claims(verify_target, artifacts)
+        if pending and draft:
+            draft_unsupported = _check_unverified_numeric_claims(draft, artifacts)
+            for claim in draft_unsupported:
+                if claim not in unsupported:
+                    unsupported.append(claim)
 
         decision: VerifierDecision | None = None
-        model = model_provider()
+        verification_mode = "rule_only"
+        # 分级治理：仅当存在待写盘简历（高风险写操作）时启用 LLM + 规则双核验；
+        # 纯只读分析走零延迟确定性防造假规则，避免额外阻塞拖慢流式体验。
+        model = model_provider() if (pending and pending.get("content")) else None
         if model is not None:
             try:
                 evidence_preview = "\n".join(
@@ -474,21 +571,22 @@ def build_offerpilot_graph(
                         {"role": "system", "content": load_verifier_prompts()},
                         {
                             "role": "user",
-                            "content": f"待核验草稿：\n{draft}\n\n工具证据：\n{evidence_preview}",
+                            "content": f"待核验内容：\n{verify_target}\n\n工具证据：\n{evidence_preview}",
                         },
                     ]
                 )
                 raw = getattr(response, "content", str(response))
                 decision = VerifierDecision.model_validate(_parse_json_object(raw))
+                verification_mode = "llm_and_rule"
             except Exception as error:
-                logger.warning("[Verifier] 模型核验失败，使用确定性证据规则：%s", error)
+                logger.warning("[Verifier] 模型核验失败，降级为确定性证据规则：%s", error)
 
         if decision is None:
             passed = len(unsupported) == 0
             decision = VerifierDecision(
                 passed=passed,
                 feedback=(
-                    "已通过代码与知识库证据核验。"
+                    "已通过确定性证据规则检查（未配置模型核验或模型不可用）。"
                     if passed
                     else f"检测到未在工具证据中出现的量化宣称：{', '.join(unsupported)}，请改写为有据可查的事实描述。"
                 ),
@@ -501,19 +599,35 @@ def build_offerpilot_graph(
                 unsupported_claims=list({*decision.unsupported_claims, *unsupported}),
             )
 
+        if not decision.passed:
+            verification_mode = "failed"
+
+        updated_pending = pending
+        if pending and pending.get("content"):
+            content_hash = hashlib.sha256(pending["content"].encode("utf-8")).hexdigest()[:16]
+            updated_pending = {
+                **pending,
+                "content_hash": content_hash,
+                "verification_mode": verification_mode,
+                "verification_feedback": decision.feedback,
+            }
+
         return {
             "verification_passed": decision.passed,
+            "verification_mode": verification_mode,
             "verification_feedback": decision.feedback,
             "unsupported_claims": decision.unsupported_claims,
             "retry_count": retry_count + (0 if decision.passed else 1),
+            "pending_approval": updated_pending,
             "final_answer": draft,
         }
 
     def route_after_verifier(state: OfferPilotState) -> str:
-        if not state.get("verification_passed", True) and int(state.get("retry_count", 0)) <= int(
-            state.get("max_retries", 2)
-        ):
-            return "critic_refiner_node"
+        if not state.get("verification_passed", True):
+            if int(state.get("retry_count", 0)) <= int(state.get("max_retries", 2)):
+                return "critic_refiner_node"
+            # Fail-Closed：重试耗尽仍未通过核验时，禁止进入写盘审批门
+            return "post_memory_node"
         if state.get("pending_approval") and state.get("user_role") == "admin":
             return "approval_gate_node"
         return "post_memory_node"
@@ -545,7 +659,41 @@ def build_offerpilot_graph(
         if not pending:
             return {"commit_result": "无待提交写操作。"}
         target_path = pending["target_path"]
-        final_content = state.get("approval_edited_content") or pending["content"]
+        edited_content = state.get("approval_edited_content")
+        final_content = edited_content or pending["content"]
+
+        # Fail-Closed 落盘前完整性校验：原稿需哈希匹配且已过审；人工二次编辑需重新过规则核验
+        if not state.get("verification_passed", False):
+            blocked_msg = "写入被拦截：当前草稿未通过 Verifier 核验。"
+            return {
+                "commit_result": blocked_msg,
+                "final_answer": (state.get("final_answer") or state.get("draft_output", ""))
+                + f"\n\n---\n🛡️ **{blocked_msg}**",
+            }
+        if edited_content:
+            edited_unsupported = _check_unverified_numeric_claims(
+                edited_content, state.get("artifacts", [])
+            )
+            if edited_unsupported:
+                blocked_msg = (
+                    f"写入被拦截：人工编辑内容包含未在证据中出现的量化宣称（{', '.join(edited_unsupported)}）。"
+                )
+                return {
+                    "commit_result": blocked_msg,
+                    "final_answer": (state.get("final_answer") or state.get("draft_output", ""))
+                    + f"\n\n---\n🛡️ **{blocked_msg}**",
+                }
+        else:
+            expected_hash = pending.get("content_hash", "")
+            actual_hash = hashlib.sha256(final_content.encode("utf-8")).hexdigest()[:16]
+            if expected_hash and actual_hash != expected_hash:
+                blocked_msg = "写入被拦截：待写入内容哈希与已核验快照不一致。"
+                return {
+                    "commit_result": blocked_msg,
+                    "final_answer": (state.get("final_answer") or state.get("draft_output", ""))
+                    + f"\n\n---\n🛡️ **{blocked_msg}**",
+                }
+
         exec_result = tool_runtime.execute(
             "fs__write_workspace_file",
             {"relative_path": target_path, "content": final_content},
@@ -583,7 +731,13 @@ def build_offerpilot_graph(
 
     def post_memory_node(state: OfferPilotState) -> dict[str, Any]:
         answer = state.get("final_answer") or state.get("draft_output") or ""
-        if state.get("pending_approval") and state.get("approval_decision") == "rejected":
+        if state.get("pending_approval") and not state.get("verification_passed", True):
+            claims = "、".join(state.get("unsupported_claims", [])) or "缺少工具证据支撑的表述"
+            answer += (
+                f"\n\n---\n🛡️ **核验未通过，已拦截写入审批（Fail-Closed）**：达到最大自动重试次数后仍存在未证实宣称"
+                f"（{claims}），为防止简历失实已取消磁盘写入，请补充真实材料后重试。"
+            )
+        elif state.get("pending_approval") and state.get("approval_decision") == "rejected":
             answer += "\n\n---\nℹ️ **已按你的决定取消磁盘写入**：上述改写草稿仅保留在当前对话中。"
         elif state.get("pending_approval") and state.get("user_role") != "admin":
             answer += "\n\n---\n🔒 **演示只读权限保护**：当前账户无工作区写权限，仅展示改写建议。"

@@ -1,9 +1,9 @@
-# 2026 AI 应用 / Agent 工程师岗位能力评估量表（L3 Reference）
+# AI 应用 / Agent / 全栈工程师通用岗位能力评估参考（L3 Reference）
 
-| 评估维度 | 核心考察点 | 加分证据示例 |
+| 评估维度 | 常见考察重点 | 简历/面试加分方向 |
 | --- | --- | --- |
-| **Agent 编排层** | LangGraph `StateGraph` 显式状态机、条件边、`Send` 并行、Subgraph 隔离、Checkpointer 持久化与 HITL `interrupt()` | 能讲清去黑盒理由、防死循环熔断机制与断点恢复流程 |
-| **Tool Calling & MCP** | 并发工具调度、Schema 校验与容错、Tool Output Compaction、双向 MCP（Host + 自研 Server） | 能演示跨 IDE 复用自研 MCP Server 及安全权限裁剪 |
-| **Skills & 上下文工程** | Progressive Disclosure（L1→L2→L3）、动态 `bind_tools` 裁剪、防 Context Rot | 有全量 Prompt vs 渐进式加载的 Token 节省消融数据 |
-| **RAG 与记忆系统** | 混合检索（向量+BM25+RRF+Rerank）、Chunk 级幂等入库、分层语义记忆与遗忘策略 | 有固定测试集的 Recall@K / MRR / nDCG 消融数据 |
-| **工程安全与可观测性** | FastAPI SSE、JWT/RBAC、间接提示注入防护、PII 脱敏、Trace 落库、Agent 离线评测 | 有离线 pytest 覆盖率与 Trajectory 评测报告 |
+| **工程与语言基础** | Python / Java 服务端开发、Web API（FastAPI/Spring）、SQL/数据库、Docker/Git、异步与并发 | 能讲清线上接口设计、异常处理、性能瓶颈与实际业务系统集成方式 |
+| **大模型与 Prompt 工程** | 模型选型与调用适配、结构化输出、提示词迭代与防注入、上下文控制、多模态接入 | 能结合真实业务说明 Prompt 调优前后效果差异与边界兜底策略 |
+| **RAG 与检索链路** | 文档解析切分策略、向量数据库（Chroma/Milvus/FAISS）、混合检索/重排、召回与准确率优化 | 有清晰的切分/召回/排序优化依据，或基于业务反馈/测试集的效果对比 |
+| **Agent 编排与工具调用** | 状态机/工作流编排（LangGraph/LangChain/Dify 等）、Tool Calling、MCP/插件化、Skills 组织与审批容错 | 能说明编排架构取舍、工具权限隔离、失败降级及防死循环控制 |
+| **业务落地与评测可观测** | 与真实业务（零售/电商/客服/内部效率工具）打通、稳定性保障、日志追踪与效果评测 | 能清晰阐述业务痛点、上线规模或真实使用反馈，以及后续迭代方案 |
