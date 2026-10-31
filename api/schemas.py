@@ -81,6 +81,7 @@ class ChatRequest(BaseModel):
 
     query: str = Field(min_length=1, max_length=6000)
     conversation_id: str | None = Field(default=None, min_length=1, max_length=64)
+    project_id: str | None = Field(default=None, min_length=1, max_length=64)
     images: list[str] = Field(default_factory=list, max_length=4)
 
 
@@ -91,14 +92,62 @@ class ApprovalDecisionRequest(BaseModel):
     edited_content: str | None = Field(default=None, max_length=30000)
 
 
+class ProjectCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=80)
+    company: str = Field(default="", max_length=100)
+    role: str = Field(default="", max_length=150)
+    jd_summary: str = Field(default="", max_length=2000)
+
+
+class ProjectUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    company: str | None = Field(default=None, max_length=100)
+    role: str | None = Field(default=None, max_length=150)
+    jd_summary: str | None = Field(default=None, max_length=2000)
+
+
+class ProjectResponse(BaseModel):
+    project_id: str
+    name: str
+    company: str
+    role: str
+    jd_summary: str
+    conversation_count: int
+    memory_count: int
+    created_at: str
+    updated_at: str
+
+
+class ProjectMemoryCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    topic: str = Field(min_length=1, max_length=60)
+    content: str = Field(min_length=1, max_length=1200)
+    memory_key: str | None = Field(default=None, max_length=64)
+
+
 class CreateConversationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     title: str = Field(min_length=1, max_length=200)
+    project_id: str | None = Field(default=None, max_length=64)
+
+
+class UpdateConversationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = Field(default=None, min_length=1, max_length=80)
+    project_id: str | None = Field(default=None, max_length=64)
+    update_project: bool = Field(default=False)
 
 
 class ConversationSummaryResponse(BaseModel):
     conversation_id: str
+    project_id: str | None = None
     title: str
     preview: str
     created_at: str

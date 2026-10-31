@@ -583,6 +583,156 @@ class MemoryRepository:
             )
         return cursor.rowcount > 0
 
+    def upsert_project_memory(
+        self,
+        user_id: str,
+        project_id: str,
+        *,
+        memory_key: str,
+        topic: str,
+        content: str,
+        conversation_id: str | None = None,
+        source_message_ids: list[str] | None = None,
+        confidence: float = 0.9,
+        skill_id: str = "project_memory_evolve",
+    ) -> MemoryItem:
+        """在指定求职项目作用域下写入或演进跨会话共享记忆（同 key 覆盖升级版本）。"""
+        clean_project = project_id.strip()
+        if not clean_project:
+            raise ValueError("project_id 不能为空")
+        clean_key = "_".join(memory_key.strip().lower().split())[:64] or "project_note"
+        clean_topic = " ".join(topic.strip().split())[:60] or clean_key
+        clean_content, _ = redact_pii(content.strip())
+        if not clean_content:
+            raise ValueError("项目记忆内容不能为空")
+        scope_key = f"project:{clean_project}"
+        now = datetime.now(timezone.utc).isoformat()
+        source_json = json.dumps(source_message_ids or [], ensure_ascii=False)
+
+        with self._connect() as connection:
+            existing = connection.execute(
+                """
+                SELECT memory_id, version, created_at FROM memory_items
+                WHERE user_id = ? AND scope_key = ?
+                  AND memory_type = 'project_memory' AND memory_key = ?
+                """,
+                (user_id, scope_key, clean_key),
+            ).fetchone()
+            if existing:
+                memory_id = existing["memory_id"]
+                version = int(existing["version"]) + 1
+                created_at = existing["created_at"]
+                connection.execute(
+                    """
+                    UPDATE memory_items SET
+                        conversation_id = ?, topic = ?, content = ?,
+                        source_message_ids_json = ?, confidence = ?,
+                        version = ?, status = 'active', skill_id = ?,
+                        agent_name = 'project_memory_evolver',
+                        updated_at = ?, last_accessed_at = NULL
+                    WHERE memory_id = ?
+                    """,
+                    (
+                        conversation_id,
+                        clean_topic,
+                        clean_content,
+                        source_json,
+                        confidence,
+                        version,
+                        skill_id,
+                        now,
+                        memory_id,
+                    ),
+                )
+            else:
+                memory_id = uuid.uuid4().hex
+                version = 1
+                created_at = now
+                connection.execute(
+                    """
+                    INSERT INTO memory_items(
+                        memory_id, user_id, scope_key, conversation_id,
+                        memory_type, memory_key, agent_name, skill_id,
+                        topic, company_tag, mastery_level, next_review_at,
+                        content, source_message_ids_json, confidence,
+                        sensitivity, version, status, created_at, updated_at,
+                        last_accessed_at, expires_at, supersedes_id
+                    ) VALUES (?, ?, ?, ?, 'project_memory', ?, 'project_memory_evolver', ?,
+                              ?, '', 3, NULL, ?, ?, ?, 'low', 1, 'active', ?, ?, NULL, NULL, NULL)
+                    """,
+                    (
+                        memory_id,
+                        user_id,
+                        scope_key,
+                        conversation_id,
+                        clean_key,
+                        skill_id,
+                        clean_topic,
+                        clean_content,
+                        source_json,
+                        confidence,
+                        created_at,
+                        now,
+                    ),
+                )
+        return MemoryItem(
+            memory_id=memory_id,
+            user_id=user_id,
+            scope_key=scope_key,
+            conversation_id=conversation_id,
+            memory_type="project_memory",
+            memory_key=clean_key,
+            agent_name="project_memory_evolver",
+            skill_id=skill_id,
+            topic=clean_topic,
+            company_tag="",
+            mastery_level=3,
+            next_review_at=None,
+            content=clean_content,
+            confidence=confidence,
+            sensitivity="low",
+            version=version,
+            status="active",
+            created_at=created_at,
+            updated_at=now,
+            last_accessed_at=None,
+            expires_at=None,
+        )
+
+    def list_project_memories(
+        self,
+        user_id: str,
+        project_id: str,
+        *,
+        limit: int = 20,
+    ) -> list[MemoryItem]:
+        """按求职项目作用域严格隔离读取跨会话共享记忆。"""
+        scope_key = f"project:{project_id.strip()}"
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM memory_items
+                WHERE user_id = ? AND scope_key = ?
+                  AND memory_type = 'project_memory' AND status = 'active'
+                ORDER BY updated_at DESC
+                LIMIT ?
+                """,
+                (user_id, scope_key, max(1, limit)),
+            ).fetchall()
+        return [self._row_to_memory(row) for row in rows]
+
+    def delete_project_memories(self, user_id: str, project_id: str) -> int:
+        scope_key = f"project:{project_id.strip()}"
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                DELETE FROM memory_items
+                WHERE user_id = ? AND scope_key = ? AND memory_type = 'project_memory'
+                """,
+                (user_id, scope_key),
+            )
+        return cursor.rowcount
+
     def delete_conversation_memory(self, user_id: str, conversation_id: str) -> None:
         with self._connect() as connection:
             connection.execute(

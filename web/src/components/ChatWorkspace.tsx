@@ -1,12 +1,16 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 
 import {
   ApiError,
+  addProjectMemory,
   approveRunStream,
   createConversation,
+  deleteMemory,
   getConversation,
   getRuntimeSettings,
+  listProjectMemories,
   streamChat,
 } from "../lib/api";
 import type {
@@ -14,6 +18,8 @@ import type {
   ChatMessage,
   ConversationSummary,
   CurrentUser,
+  JobProject,
+  MemoryItem,
   PendingApproval,
   PlanStep,
   ThinkingStep,
@@ -22,23 +28,34 @@ import type {
 import {
   ChevronIcon,
   ClipboardIcon,
+  EditIcon,
   FileTextIcon,
+  FolderIcon,
   ImageIcon,
+  MemoryIcon,
   SendIcon,
   ShieldIcon,
   SparklesIcon,
   StopIcon,
   TargetIcon,
+  TrashIcon,
   XIcon,
 } from "./Icons";
 
 type ChatWorkspaceProps = {
   token: string;
   user: CurrentUser;
+  projects: JobProject[];
+  activeProject: JobProject | null;
+  activeProjectId: string;
   conversationId: string;
   conversationTitle: string;
   focusNonce: number;
+  prefillPrompt?: { id: number; text: string } | null;
+  onStreamingChange?: (streaming: boolean) => void;
   onConversationCreated: (conversation: ConversationSummary) => void;
+  onRenameConversation: (conversationId: string, title: string) => Promise<void>;
+  onChangeConversationProject: (projectId: string | null) => void;
   onActivity: () => void;
   onUnauthorized: () => void;
 };
@@ -163,13 +180,18 @@ function PlanAndToolPanel({
         <div className="run-card__body">
           {thinkingSteps && thinkingSteps.length > 0 && (
             <div className="thought-timeline">
-              {thinkingSteps.map((step) => (
-                <div key={`${step.round}-${step.stage}`} className="thought-item">
-                  <span className="thought-item__badge">第 {step.round} 轮</span>
-                  <span className="thought-item__text">{step.content}</span>
-                  <span className="thought-item__time">{formatSeconds(step.elapsed_ms)}</span>
-                </div>
-              ))}
+              {thinkingSteps.map((step) => {
+                const roleMatch = step.content.match(/^\[([^\]]+)\]\s*(.*)$/);
+                const roleLabel = roleMatch ? roleMatch[1] : `第 ${step.round} 轮`;
+                const stepText = roleMatch ? roleMatch[2] : step.content;
+                return (
+                  <div key={`${step.round}-${step.stage}`} className="thought-item">
+                    <span className="thought-item__badge">{roleLabel}</span>
+                    <span className="thought-item__text">{stepText}</span>
+                    <span className="thought-item__time">{formatSeconds(step.elapsed_ms)}</span>
+                  </div>
+                );
+              })}
             </div>
           )}
 
@@ -218,11 +240,24 @@ function ApprovalCard({
   busy: boolean;
   onDecide: (decision: "approved" | "rejected") => void;
 }) {
+  const verifyBadge =
+    approval.verification_mode === "llm_and_rule"
+      ? { text: "模型 + 规则已核验", cls: "pill--ok" }
+      : approval.verification_mode === "rule_only"
+        ? { text: "仅确定性规则核验", cls: "pill--neutral" }
+        : null;
+
   return (
     <div className="approval-card" role="region" aria-label="人工审批卡片">
       <div className="approval-card__head">
         <div>
-          <span className="pill pill--warn">等待人工审批 · LangGraph interrupt()</span>
+          <div className="approval-card__badges">
+            <span className="pill pill--warn">等待人工审批 · LangGraph interrupt()</span>
+            {verifyBadge && <span className={`pill ${verifyBadge.cls}`}>{verifyBadge.text}</span>}
+            {approval.content_hash && (
+              <span className="pill pill--neutral">SHA256: {approval.content_hash}</span>
+            )}
+          </div>
           <h4>{approval.title}</h4>
           <p className="approval-card__path">
             写入路径：<code>{approval.target_path}</code>（主简历 resume_master.md 保持不变）
@@ -234,6 +269,17 @@ function ApprovalCard({
           </span>
         )}
       </div>
+
+      {approval.evidence_sources && approval.evidence_sources.length > 0 && (
+        <div className="approval-card__sources">
+          <span className="approval-card__sources-label">本次参考证据：</span>
+          {approval.evidence_sources.map((src) => (
+            <span key={src} className="pill pill--neutral">
+              {src}
+            </span>
+          ))}
+        </div>
+      )}
 
       <div className="diff-box" aria-label="变更预览">
         {renderDiffLines(approval.diff_preview)}
@@ -266,10 +312,17 @@ function ApprovalCard({
 export function ChatWorkspace({
   token,
   user,
+  projects,
+  activeProject,
+  activeProjectId,
   conversationId,
   conversationTitle,
   focusNonce,
+  prefillPrompt,
+  onStreamingChange,
   onConversationCreated,
+  onRenameConversation,
+  onChangeConversationProject,
   onActivity,
   onUnauthorized,
 }: ChatWorkspaceProps) {
@@ -280,12 +333,83 @@ export function ChatWorkspace({
   const [visionEnabled, setVisionEnabled] = useState(true);
   const [streaming, setStreaming] = useState(false);
   const [approvingId, setApprovingId] = useState("");
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [showProjectMemory, setShowProjectMemory] = useState(false);
+  const [projectMemories, setProjectMemories] = useState<MemoryItem[]>([]);
+  const [newMemTopic, setNewMemTopic] = useState("");
+  const [newMemContent, setNewMemContent] = useState("");
+  const [savingProjectMem, setSavingProjectMem] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   // 记录本次会话流内新建的 ID，避免 React StrictMode 重复触发 effect 清空正在流式输出的回复
   const createdInPlaceIdRef = useRef("");
+
+  const loadProjectMemories = useCallback(async () => {
+    if (!activeProjectId) {
+      setProjectMemories([]);
+      return;
+    }
+    try {
+      setProjectMemories(await listProjectMemories(token, activeProjectId));
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) onUnauthorized();
+    }
+  }, [activeProjectId, onUnauthorized, token]);
+
+  useEffect(() => {
+    void loadProjectMemories();
+  }, [loadProjectMemories]);
+
+  async function handleSaveTitle(event: FormEvent) {
+    event.preventDefault();
+    const trimmed = titleDraft.trim();
+    setEditingTitle(false);
+    if (!conversationId || !trimmed || trimmed === conversationTitle) return;
+    await onRenameConversation(conversationId, trimmed);
+  }
+
+  async function handleAddProjectMemory(event: FormEvent) {
+    event.preventDefault();
+    if (!activeProjectId || !newMemTopic.trim() || !newMemContent.trim()) return;
+    setSavingProjectMem(true);
+    try {
+      await addProjectMemory(token, activeProjectId, {
+        topic: newMemTopic.trim(),
+        content: newMemContent.trim(),
+      });
+      setNewMemTopic("");
+      setNewMemContent("");
+      await loadProjectMemories();
+      onActivity();
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) onUnauthorized();
+    } finally {
+      setSavingProjectMem(false);
+    }
+  }
+
+  async function handleDeleteProjectMemory(memoryId: string) {
+    try {
+      await deleteMemory(token, memoryId);
+      setProjectMemories((current) => current.filter((item) => item.memory_id !== memoryId));
+      onActivity();
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) onUnauthorized();
+    }
+  }
+
+  useEffect(() => {
+    onStreamingChange?.(streaming);
+  }, [onStreamingChange, streaming]);
+
+  useEffect(() => {
+    return () => {
+      onStreamingChange?.(false);
+    };
+  }, [onStreamingChange]);
 
   useEffect(() => {
     getRuntimeSettings(token)
@@ -320,6 +444,11 @@ export function ChatWorkspace({
       textareaRef.current?.focus();
     }
   }, [focusNonce]);
+
+  useEffect(() => {
+    if (!prefillPrompt?.text) return;
+    fillTemplate(prefillPrompt.text);
+  }, [prefillPrompt]);
 
   useEffect(() => {
     if (!conversationId) {
@@ -434,6 +563,9 @@ export function ChatWorkspace({
             pending: false,
           };
         }
+        if (event.type === "answer_reset") {
+          return { ...msg, content: "" };
+        }
         if (event.type === "answer_delta") {
           return { ...msg, content: msg.content + event.content };
         }
@@ -466,7 +598,11 @@ export function ChatWorkspace({
     let activeConvId = conversationId;
     if (!activeConvId) {
       try {
-        const created = await createConversation(token, query.slice(0, 48));
+        const created = await createConversation(
+          token,
+          query.slice(0, 48),
+          activeProjectId || null,
+        );
         activeConvId = created.conversation_id;
         createdInPlaceIdRef.current = activeConvId;
         onConversationCreated(created);
@@ -510,6 +646,7 @@ export function ChatWorkspace({
         token,
         query,
         conversationId: activeConvId,
+        projectId: activeProjectId || null,
         images: imagesToSend,
         signal: controller.signal,
         onEvent: (event) => {
@@ -517,6 +654,7 @@ export function ChatWorkspace({
         },
       });
       onActivity();
+      if (activeProjectId) void loadProjectMemories();
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
         onUnauthorized();
@@ -589,16 +727,156 @@ export function ChatWorkspace({
     <div className="chat-view">
       <header className="chat-bar">
         <div className="chat-bar__left">
-          <h1>{conversationTitle || "求职编排工作台"}</h1>
+          <div className="chat-bar__title-row">
+            {editingTitle && conversationId ? (
+              <form className="chat-title-form" onSubmit={(e) => void handleSaveTitle(e)}>
+                <input
+                  className="inline-rename-input"
+                  value={titleDraft}
+                  autoFocus
+                  maxLength={80}
+                  onChange={(e) => setTitleDraft(e.target.value)}
+                  onBlur={() => setEditingTitle(false)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setEditingTitle(false);
+                  }}
+                />
+              </form>
+            ) : (
+              <>
+                <h1>{conversationTitle || (activeProject ? `${activeProject.name} · 新对话` : "求职编排工作台")}</h1>
+                {conversationId && (
+                  <button
+                    type="button"
+                    className="btn btn--ghost btn--icon btn--xs"
+                    title="重命名当前会话"
+                    aria-label="重命名当前会话"
+                    onClick={() => {
+                      setTitleDraft(conversationTitle);
+                      setEditingTitle(true);
+                    }}
+                  >
+                    <EditIcon />
+                  </button>
+                )}
+              </>
+            )}
+          </div>
           <span className="chat-bar__sub">
-            <span className="dot" /> LangGraph StateGraph · 双向 MCP · HITL 审批
+            <span className="dot" />
+            {activeProject
+              ? `项目「${activeProject.name}」· 同项目多会话共享演进记忆`
+              : "未归类对话 · 可在右侧归入指定求职项目共享记忆"}
           </span>
         </div>
-        <span className={`pill ${user.role === "admin" ? "pill--accent" : "pill--neutral"}`}>
-          <ShieldIcon />
-          {user.role === "admin" ? "写入需 Diff 审批" : "演示只读模式"}
-        </span>
+
+        <div className="chat-bar__right">
+          <label className="project-select-wrap" title="归属求职项目（同项目下对话自动共享记忆）">
+            <FolderIcon />
+            <select
+              className="select select--sm"
+              aria-label="所属求职项目"
+              value={activeProjectId}
+              onChange={(e) => onChangeConversationProject(e.target.value || null)}
+            >
+              <option value="">未归类对话</option>
+              {projects.map((proj) => (
+                <option key={proj.project_id} value={proj.project_id}>
+                  {proj.name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          {activeProject && (
+            <button
+              type="button"
+              className={`pill pill--btn ${showProjectMemory ? "pill--accent" : "pill--neutral"}`}
+              onClick={() => {
+                setShowProjectMemory((v) => !v);
+                void loadProjectMemories();
+              }}
+              title="查看并管理当前求职项目的跨会话共享演进记忆"
+            >
+              <MemoryIcon /> 项目记忆 ({projectMemories.length})
+            </button>
+          )}
+
+          <span className={`pill ${user.role === "admin" ? "pill--accent" : "pill--neutral"}`}>
+            <ShieldIcon />
+            {user.role === "admin" ? "写入需 Diff 审批" : "演示只读模式"}
+          </span>
+        </div>
       </header>
+
+      {activeProject && showProjectMemory && (
+        <section className="project-mem-drawer" aria-label="项目跨会话共享记忆">
+          <div className="project-mem-drawer__head">
+            <div>
+              <strong>「{activeProject.name}」项目演进记忆（Project Memory Evolve）</strong>
+              <p>该项目下所有会话完成后自动提炼并版本合并，新开会话自动注入，跨项目严格隔离。</p>
+            </div>
+            <button
+              type="button"
+              className="btn btn--ghost btn--icon btn--xs"
+              aria-label="关闭项目记忆面板"
+              onClick={() => setShowProjectMemory(false)}
+            >
+              <XIcon />
+            </button>
+          </div>
+
+          {projectMemories.length === 0 ? (
+            <p className="project-mem-empty">
+              该项目还没有沉淀共享记忆。在此项目下完成一轮 JD 诊断、改简历或面试复盘后会自动演化生成，也可以在下方手动补充。
+            </p>
+          ) : (
+            <div className="project-mem-list">
+              {projectMemories.map((item) => (
+                <div key={item.memory_id} className="project-mem-item">
+                  <div className="project-mem-item__top">
+                    <span className="pill pill--accent">{item.topic}</span>
+                    <span className="pill pill--neutral">v{item.version}</span>
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--icon btn--xs thread__delete"
+                      title="删除此条项目记忆"
+                      onClick={() => void handleDeleteProjectMemory(item.memory_id)}
+                    >
+                      <TrashIcon />
+                    </button>
+                  </div>
+                  <p>{item.content}</p>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <form className="project-mem-form" onSubmit={(e) => void handleAddProjectMemory(e)}>
+            <input
+              className="input input--sm"
+              placeholder="主题（如：二面面试官偏好）"
+              value={newMemTopic}
+              maxLength={60}
+              onChange={(e) => setNewMemTopic(e.target.value)}
+            />
+            <input
+              className="input input--sm project-mem-form__content"
+              placeholder="手动补充一条该项目共享记忆，供同项目后续新会话直接复用…"
+              value={newMemContent}
+              maxLength={800}
+              onChange={(e) => setNewMemContent(e.target.value)}
+            />
+            <button
+              type="submit"
+              className="btn btn--primary btn--sm"
+              disabled={savingProjectMem || !newMemTopic.trim() || !newMemContent.trim()}
+            >
+              {savingProjectMem ? "保存中…" : "写入项目记忆"}
+            </button>
+          </form>
+        </section>
+      )}
 
       <div className="chat-scroll">
         {loadingHistory ? (
@@ -677,7 +955,18 @@ export function ChatWorkspace({
 
                   <div className={`msg__content prose ${message.error ? "msg__content--error" : ""}`}>
                     {message.content ? (
-                      <ReactMarkdown>{message.content}</ReactMarkdown>
+                      <ReactMarkdown
+                        remarkPlugins={[remarkGfm]}
+                        components={{
+                          table: ({ children }) => (
+                            <div className="table-wrap">
+                              <table>{children}</table>
+                            </div>
+                          ),
+                        }}
+                      >
+                        {message.content}
+                      </ReactMarkdown>
                     ) : (
                       message.pending && (
                         <div className="dots" aria-label="正在生成">

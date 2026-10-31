@@ -5,6 +5,7 @@ import type {
   ConversationSummary,
   CurrentUser,
   JobApplication,
+  JobProject,
   KnowledgeChunk,
   KnowledgeDocument,
   MCPServerStatus,
@@ -170,17 +171,90 @@ export async function deleteApplication(token: string, applicationId: string): P
   }
 }
 
+export function listProjects(token: string): Promise<JobProject[]> {
+  return requestJson<JobProject[]>("/api/v1/projects", {
+    headers: authHeaders(token),
+  });
+}
+
+export function createProject(
+  token: string,
+  payload: { name: string; company?: string; role?: string; jd_summary?: string },
+): Promise<JobProject> {
+  return requestJson<JobProject>("/api/v1/projects", {
+    method: "POST",
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateProject(
+  token: string,
+  projectId: string,
+  payload: { name?: string; company?: string; role?: string; jd_summary?: string },
+): Promise<JobProject> {
+  return requestJson<JobProject>(`/api/v1/projects/${projectId}`, {
+    method: "PATCH",
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteProject(token: string, projectId: string): Promise<void> {
+  const response = await fetch(`${API_BASE_URL}/api/v1/projects/${projectId}`, {
+    method: "DELETE",
+    headers: authHeaders(token),
+  });
+  if (!response.ok) {
+    throw new ApiError(await readError(response), response.status);
+  }
+}
+
+export function listProjectMemories(token: string, projectId: string): Promise<MemoryItem[]> {
+  return requestJson<MemoryItem[]>(`/api/v1/projects/${projectId}/memories`, {
+    headers: authHeaders(token),
+  });
+}
+
+export function addProjectMemory(
+  token: string,
+  projectId: string,
+  payload: { topic: string; content: string; memory_key?: string },
+): Promise<MemoryItem> {
+  return requestJson<MemoryItem>(`/api/v1/projects/${projectId}/memories`, {
+    method: "POST",
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
 export function listConversations(token: string): Promise<ConversationSummary[]> {
   return requestJson<ConversationSummary[]>("/api/v1/conversations", {
     headers: authHeaders(token),
   });
 }
 
-export function createConversation(token: string, title: string): Promise<ConversationSummary> {
+export function createConversation(
+  token: string,
+  title: string,
+  projectId?: string | null,
+): Promise<ConversationSummary> {
   return requestJson<ConversationSummary>("/api/v1/conversations", {
     method: "POST",
     headers: authHeaders(token),
-    body: JSON.stringify({ title }),
+    body: JSON.stringify({ title, project_id: projectId || null }),
+  });
+}
+
+export function updateConversation(
+  token: string,
+  conversationId: string,
+  payload: { title?: string; project_id?: string | null; update_project?: boolean },
+): Promise<ConversationSummary> {
+  return requestJson<ConversationSummary>(`/api/v1/conversations/${conversationId}`, {
+    method: "PATCH",
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
   });
 }
 
@@ -348,6 +422,7 @@ export async function streamChat(options: {
   token: string;
   query: string;
   conversationId: string;
+  projectId?: string | null;
   images?: string[];
   signal: AbortSignal;
   onEvent: (event: AgentEvent) => void;
@@ -358,6 +433,7 @@ export async function streamChat(options: {
     body: JSON.stringify({
       query: options.query,
       conversation_id: options.conversationId,
+      project_id: options.projectId || null,
       images: options.images || [],
     }),
     signal: options.signal,

@@ -38,17 +38,23 @@ from api.schemas import (
     MCPServerStatusResponse,
     MemoryItemResponse,
     MemoryUpdateRequest,
+    ProjectCreateRequest,
+    ProjectMemoryCreateRequest,
+    ProjectResponse,
+    ProjectUpdateRequest,
     RunTraceResponse,
     RuntimeSettingsResponse,
     RuntimeSettingsUpdateRequest,
     SkillSummaryResponse,
     TokenResponse,
+    UpdateConversationRequest,
     UpdateProfileRequest,
 )
 from api.settings import ApiSettings
 from auth.service import AuthService, AuthSettings, AuthenticationError
 from auth.tokens import TokenError
 from mcp_hub.client_manager import MCPClientManager
+from memory.project_memory_evolver import evolve_project_memory
 from memory.semantic_memory import SemanticMemoryService
 from skills.engine import SkillsEngine
 from storage.auth_repository import AuthRepository
@@ -587,11 +593,111 @@ def create_app(
         except ValueError as error:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
 
+    # ---------- 求职项目（Project Harness & 跨会话记忆） ----------
+
+    @app.get("/api/v1/projects", response_model=list[ProjectResponse])
+    def list_projects(identity: CurrentIdentity = Depends(current_identity)):
+        return [
+            ProjectResponse(**item.__dict__)
+            for item in conversation_repository.list_projects(identity.user.user_id)
+        ]
+
+    @app.post(
+        "/api/v1/projects",
+        response_model=ProjectResponse,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def create_project(
+        payload: ProjectCreateRequest,
+        identity: CurrentIdentity = Depends(current_identity),
+    ):
+        try:
+            created = conversation_repository.create_project(
+                identity.user.user_id,
+                name=payload.name,
+                company=payload.company,
+                role=payload.role,
+                jd_summary=payload.jd_summary,
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+        return ProjectResponse(**created.__dict__)
+
+    @app.patch("/api/v1/projects/{project_id}", response_model=ProjectResponse)
+    def update_project(
+        project_id: str,
+        payload: ProjectUpdateRequest,
+        identity: CurrentIdentity = Depends(current_identity),
+    ):
+        try:
+            updated = conversation_repository.update_project(
+                identity.user.user_id,
+                project_id,
+                name=payload.name,
+                company=payload.company,
+                role=payload.role,
+                jd_summary=payload.jd_summary,
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+        if updated is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="求职项目不存在")
+        return ProjectResponse(**updated.__dict__)
+
+    @app.delete("/api/v1/projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
+    def delete_project(
+        project_id: str,
+        identity: CurrentIdentity = Depends(current_identity),
+    ) -> None:
+        if not conversation_repository.delete_project(identity.user.user_id, project_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="求职项目不存在")
+
+    @app.get("/api/v1/projects/{project_id}/memories", response_model=list[MemoryItemResponse])
+    def list_project_memories(
+        project_id: str,
+        identity: CurrentIdentity = Depends(current_identity),
+    ):
+        if conversation_repository.get_project(identity.user.user_id, project_id) is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="求职项目不存在")
+        return [
+            serialize_memory(item)
+            for item in memory_repository.list_project_memories(identity.user.user_id, project_id)
+        ]
+
+    @app.post(
+        "/api/v1/projects/{project_id}/memories",
+        response_model=MemoryItemResponse,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def add_project_memory(
+        project_id: str,
+        payload: ProjectMemoryCreateRequest,
+        identity: CurrentIdentity = Depends(current_identity),
+    ):
+        if conversation_repository.get_project(identity.user.user_id, project_id) is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="求职项目不存在")
+        key = payload.memory_key or f"note_{payload.topic[:24]}"
+        item = memory_repository.upsert_project_memory(
+            identity.user.user_id,
+            project_id,
+            memory_key=key,
+            topic=payload.topic,
+            content=payload.content,
+            skill_id="manual_project_note",
+        )
+        return serialize_memory(item)
+
     # ---------- 会话管理 ----------
 
     @app.get("/api/v1/conversations", response_model=list[ConversationSummaryResponse])
-    def list_conversations(identity: CurrentIdentity = Depends(current_identity)):
-        return conversation_repository.list_conversations(identity.user.user_id)
+    def list_conversations(
+        project_id: str | None = Query(default=None),
+        identity: CurrentIdentity = Depends(current_identity),
+    ):
+        return conversation_repository.list_conversations(
+            identity.user.user_id,
+            project_id=project_id,
+        )
 
     @app.post(
         "/api/v1/conversations",
@@ -602,7 +708,38 @@ def create_app(
         payload: CreateConversationRequest,
         identity: CurrentIdentity = Depends(current_identity),
     ):
-        return conversation_repository.create_conversation(identity.user.user_id, payload.title)
+        try:
+            return conversation_repository.create_conversation(
+                identity.user.user_id,
+                payload.title,
+                project_id=payload.project_id,
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+
+    @app.patch(
+        "/api/v1/conversations/{conversation_id}",
+        response_model=ConversationSummaryResponse,
+    )
+    def update_conversation(
+        conversation_id: str,
+        payload: UpdateConversationRequest,
+        identity: CurrentIdentity = Depends(current_identity),
+    ):
+        try:
+            kwargs: dict[str, Any] = {"title": payload.title}
+            if payload.update_project:
+                kwargs["project_id"] = payload.project_id
+            updated = conversation_repository.update_conversation(
+                identity.user.user_id,
+                conversation_id,
+                **kwargs,
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+        if updated is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
+        return ConversationSummaryResponse(**updated.__dict__)
 
     @app.get(
         "/api/v1/conversations/{conversation_id}",
@@ -650,15 +787,40 @@ def create_app(
                 conversation.conversation_id,
             )
         else:
-            conversation = conversation_repository.create_conversation(
-                identity.user.user_id,
-                payload.query,
-            )
+            try:
+                conversation = conversation_repository.create_conversation(
+                    identity.user.user_id,
+                    payload.query,
+                    project_id=payload.project_id,
+                )
+            except ValueError as error:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
             working_memory = WorkingMemory(
                 summary="",
                 recent_messages=[],
                 summarized_message_count=0,
             )
+
+        active_project = (
+            conversation_repository.get_project(identity.user.user_id, conversation.project_id)
+            if conversation.project_id
+            else None
+        )
+        project_memories = (
+            memory_repository.list_project_memories(identity.user.user_id, active_project.project_id)
+            if active_project
+            else []
+        )
+        sibling_digests = (
+            conversation_repository.list_project_sibling_digests(
+                identity.user.user_id,
+                active_project.project_id,
+                exclude_conversation_id=conversation.conversation_id,
+                limit=5,
+            )
+            if active_project
+            else []
+        )
 
         profile_memories = memory_repository.list_active_memories(
             identity.user.user_id,
@@ -671,8 +833,29 @@ def create_app(
             limit=6,
         )
         memory_sections: list[str] = []
+        if active_project is not None:
+            proj_header = [f"当前所属求职项目：{active_project.name}"]
+            if active_project.company or active_project.role:
+                proj_header.append(f"目标公司/岗位：{active_project.company} {active_project.role}".strip())
+            if active_project.jd_summary:
+                proj_header.append(f"项目 JD 摘要：{active_project.jd_summary}")
+            memory_sections.append("\n".join(proj_header))
+        if project_memories:
+            memory_sections.append(
+                "同项目跨会话演进记忆（同一岗位下其他对话沉淀，请直接衔接使用）：\n"
+                + "\n".join(
+                    f"- [{m.topic} | v{m.version}] {m.content}" for m in project_memories
+                )
+            )
+        if sibling_digests:
+            memory_sections.append(
+                "同项目其他会话最近进展：\n"
+                + "\n".join(
+                    f"- 《{item['title']}》：{item['digest']}" for item in sibling_digests
+                )
+            )
         if working_memory.summary:
-            memory_sections.append("较早会话摘要：\n" + working_memory.summary)
+            memory_sections.append("当前会话较早摘要：\n" + working_memory.summary)
         if profile_memories:
             memory_sections.append(
                 "求职画像：\n" + "\n".join(f"- {m.content}" for m in profile_memories)
@@ -722,6 +905,8 @@ def create_app(
                         active_skill = str(event["skill_id"])
                     if event.get("type") == "trace":
                         traces.append(event.get("content", ""))
+                    elif event.get("type") == "answer_reset":
+                        answer_parts.clear()
                     elif event.get("type") == "answer_delta":
                         answer_parts.append(event.get("content", ""))
                     elif event.get("type") == "approval_required":
@@ -776,6 +961,39 @@ def create_app(
                                     ],
                                     skill_id=active_skill or "interview_postmortem",
                                 )
+                            if active_project is not None:
+                                evolved_updates = evolve_project_memory(
+                                    project_name=active_project.name,
+                                    query=payload.query,
+                                    answer=answer,
+                                    existing_memories=project_memories,
+                                    active_skill=active_skill,
+                                    model=agent_provider.get()._resolve_model(),
+                                )
+                                for upd in evolved_updates:
+                                    memory_repository.upsert_project_memory(
+                                        identity.user.user_id,
+                                        active_project.project_id,
+                                        memory_key=upd.memory_key,
+                                        topic=upd.topic,
+                                        content=upd.content,
+                                        conversation_id=conversation.conversation_id,
+                                        source_message_ids=[
+                                            user_message.message_id,
+                                            assistant_message.message_id,
+                                        ],
+                                        confidence=upd.confidence,
+                                        skill_id=active_skill or "project_memory_evolve",
+                                    )
+                                    if (
+                                        upd.memory_key == "jd_core_requirements"
+                                        and not active_project.jd_summary
+                                    ):
+                                        conversation_repository.update_project(
+                                            identity.user.user_id,
+                                            active_project.project_id,
+                                            jd_summary=upd.content,
+                                        )
                         memory_repository.compact_memories()
                     except Exception as error:
                         logger.exception("对话记忆更新失败：%s", error)
@@ -812,6 +1030,8 @@ def create_app(
                 ):
                     if event.get("type") == "trace":
                         traces.append(event.get("content", ""))
+                    elif event.get("type") == "answer_reset":
+                        answer_parts.clear()
                     elif event.get("type") == "answer_delta":
                         answer_parts.append(event.get("content", ""))
                     yield encode_sse(event)

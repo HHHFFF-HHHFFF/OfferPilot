@@ -39,7 +39,7 @@ export function LoginScreen({ loading, error, onLogin }: LoginScreenProps) {
               <span className="auth-feature__icon"><TargetIcon /></span>
               <div>
                 <strong>并行多源诊断</strong>
-                <p>通过 LangGraph 并行拉取 JD、本地简历、知识库与历史薄弱点，秒级输出匹配矩阵。</p>
+                <p>通过 LangGraph 并行拉取 JD、本地简历、知识库与历史薄弱点，自动汇总匹配矩阵与备考缺口。</p>
               </div>
             </div>
             <div className="auth-feature">

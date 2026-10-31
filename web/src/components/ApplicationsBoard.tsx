@@ -14,6 +14,10 @@ import { BriefcaseIcon, PlusIcon, TrashIcon } from "./Icons";
 type ApplicationsBoardProps = {
   token: string;
   onUnauthorized: () => void;
+  onQuickAction: (
+    prompt: string,
+    projectMeta?: { name: string; company: string; role: string; jd_summary: string },
+  ) => void;
 };
 
 const STAGES = [
@@ -24,7 +28,11 @@ const STAGES = [
   { value: "offer", label: "已拿 Offer", tone: "ok" },
 ] as const;
 
-export function ApplicationsBoard({ token, onUnauthorized }: ApplicationsBoardProps) {
+export function ApplicationsBoard({
+  token,
+  onUnauthorized,
+  onQuickAction,
+}: ApplicationsBoardProps) {
   const [applications, setApplications] = useState<JobApplication[]>([]);
   const [loading, setLoading] = useState(true);
   const [stageFilter, setStageFilter] = useState("all");
@@ -284,6 +292,59 @@ export function ApplicationsBoard({ token, onUnauthorized }: ApplicationsBoardPr
                   </div>
                 </div>
                 {item.jd_summary && <p className="item-card__desc">{item.jd_summary}</p>}
+                <div className="item-card__quick-actions">
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--sm"
+                    onClick={() =>
+                      onQuickAction(
+                        `请帮我深度诊断【${item.company} · ${item.role}】这个目标岗位 JD，对比我的简历和知识库找出匹配点与核心差距：${item.jd_summary || item.jd_url || "（请补充具体 JD 内容）"}`,
+                        {
+                          name: `${item.company} · ${item.role}`,
+                          company: item.company,
+                          role: item.role,
+                          jd_summary: item.jd_summary || "",
+                        },
+                      )
+                    }
+                  >
+                    诊断岗位
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--sm"
+                    onClick={() =>
+                      onQuickAction(
+                        `请结合我本地工作区里的主简历和项目资料，针对【${item.company} · ${item.role}】改写简历并生成修改对比等待我审批：${item.jd_summary || ""}`,
+                        {
+                          name: `${item.company} · ${item.role}`,
+                          company: item.company,
+                          role: item.role,
+                          jd_summary: item.jd_summary || "",
+                        },
+                      )
+                    }
+                  >
+                    定向改简历
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--sm"
+                    onClick={() =>
+                      onQuickAction(
+                        `帮我复盘【${item.company} · ${item.role}】的面试并整理薄弱点：\n轮次：\n答得不好或卡壳的问题：\n`,
+                        {
+                          name: `${item.company} · ${item.role}`,
+                          company: item.company,
+                          role: item.role,
+                          jd_summary: item.jd_summary || "",
+                        },
+                      )
+                    }
+                  >
+                    写面试复盘
+                  </button>
+                </div>
               </article>
             ))}
           </div>

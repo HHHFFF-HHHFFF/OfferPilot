@@ -63,6 +63,10 @@ export type PendingApproval = {
   title: string;
   diff_preview: string;
   content: string;
+  content_hash?: string;
+  verification_mode?: "llm_and_rule" | "rule_only" | "failed" | "pending";
+  verification_feedback?: string;
+  evidence_sources?: string[];
 };
 
 export type AgentEvent = {
@@ -76,6 +80,7 @@ export type AgentEvent = {
     | "trace"
     | "approval_required"
     | "answer_start"
+    | "answer_reset"
     | "answer_delta"
     | "answer_end"
     | "error";
@@ -123,8 +128,21 @@ export type ChatMessage = {
   error?: boolean;
 };
 
+export type JobProject = {
+  project_id: string;
+  name: string;
+  company: string;
+  role: string;
+  jd_summary: string;
+  conversation_count: number;
+  memory_count: number;
+  created_at: string;
+  updated_at: string;
+};
+
 export type ConversationSummary = {
   conversation_id: string;
+  project_id?: string | null;
   title: string;
   preview: string;
   created_at: string;
